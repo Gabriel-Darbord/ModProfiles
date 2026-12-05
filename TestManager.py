@@ -86,11 +86,53 @@ assert fresh.read_bytes()==b'photo only here' and (manager.save_store/digest(fre
 assert manager.dedupe_saves()['linked']==0,'deduplication is idempotent'
 for invalid in ('../escape.dll','nativePC/../escape.dll','C:/escape.dll','MonsterHunterWorld.exe'):
     refuses(lambda:manager.destination(invalid),'path' if invalid!='MonsterHunterWorld.exe' else 'registered')
+# Profile editing: create, refuse bad edits without touching the registry, rename (installed too), delete.
+assert manager.status()['profile']=='Versioned'
+assert manager.dependencies()==['Loader'] and 'Loader' not in [m['package'] for m in manager.mods()]
+manager.save_profile('New one',['A','Third'])
+assert load(registry_path)['profiles']['New one']==['A','Third'] and list((manager.root/'config-backups').iterdir())
+registry_before=registry_path.read_bytes()
+refuses(lambda:manager.save_profile('Bad',['A','B']),'Conflicting mod files')
+refuses(lambda:manager.save_profile('new ONE',[]),'already exists')
+refuses(lambda:manager.save_profile('Status',[]),'command name')
+refuses(lambda:manager.save_profile('../x',[]),'Profile names')
+refuses(lambda:manager.save_profile('Odd',['Missing']),'Unknown package')
+refuses(lambda:manager.save_profile('Odd',['Loader']),'added automatically')
+refuses(lambda:manager.save_profile('Vanilla',[],'Play'),'unmodded')
+refuses(lambda:manager.save_profile('Play',['A'],'Play'),'unmodded')
+refuses(lambda:manager.delete_profile('Play'),'unmodded')
+refuses(lambda:manager.delete_profile('Versioned'),'installed')
+assert registry_path.read_bytes()==registry_before,'refused edits leave the registry alone'
+manager.save_profile('Versioned 2',['Versioned'],'Versioned')
+assert manager.status()['profile']=='Versioned 2' and list(load(registry_path)['profiles']).index('Versioned 2')==5,'rename keeps place and installed label'
+view=manager.overview();installed=[p for p in view['profiles'] if p['installed']]
+assert [p['name'] for p in installed]==['Versioned 2'] and installed[0]['outdated'] is False
+manager.save_profile('Versioned 2',['Versioned','Third'],'Versioned 2')
+assert [p for p in manager.overview()['profiles'] if p['installed']][0]['outdated'] is True,'edited installed profile needs applying'
+manager.switch('Versioned 2');assert (game/third['relative']).exists()
+manager.delete_profile('New one');assert 'New one' not in load(registry_path)['profiles']
+# The window's local server: guards and an edit through the API.
+import http.client, json, threading
+from Profiles import App, make_server
+app=App(manager);server=make_server(app);threading.Thread(target=server.serve_forever,daemon=True).start()
+def post(path,body,token=app.token,host=None):
+    connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=30)
+    headers={'X-Token':token,'Content-Type':'application/json'}
+    if host: headers['Host']=host
+    connection.request('POST',path,json.dumps(body),headers);response=connection.getresponse()
+    result=(response.status,json.loads(response.read()));connection.close();return result
+assert post('/api/profile',{'name':'Api','mods':['A']},token='nope')[0]==403
+assert post('/api/profile',{'name':'Api','mods':['A']},host='evil.example')[0]==403
+status,result=post('/api/profile',{'name':'Api','mods':['A']});assert status==200 and result['selected']=='Api'
+status,result=post('/api/profile',{'name':'Api2','mods':['A','B']});assert status==400 and 'Conflicting' in result['error']
+status,result=post('/api/delete',{'name':'Api'});assert status==200 and all(p['name']!='Api' for p in result['profiles'])
+server.shutdown()
 checks=['Dependency inclusion','Third registered package/custom profile',
     'Conflict refusal before writes','Install/shrink/Play','Current-save backup and no progress restoration',
     'Exact injected-failure rollback','Changed/unowned file preservation','Running-game refusal',
     'Shared loader retention for other plugins','Traversal/EXE write refusal','Unrelated file preservation',
     'One stored copy per distinct save','Emptied mod folders pruned','Staged versions listed and recorded',
-    'Old save copies hard-linked without data loss']
+    'Old save copies hard-linked without data loss','Profile create/rename/delete with refusals','Installed profile rename and apply-again flag',
+    'Window server token, Host guard and API edits']
 shutil.rmtree(ROOT)
 print(f'Personal generic manager fixture checks passed ({len(checks)}): '+'; '.join(checks))

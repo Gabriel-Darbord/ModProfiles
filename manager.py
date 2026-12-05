@@ -1,6 +1,8 @@
 """Personal, registry-driven MHW file profiles. No imports from mod repositories."""
 import argparse
 import ctypes
+import re
+import time
 from ctypes import wintypes
 from contextlib import contextmanager
 import hashlib
@@ -217,17 +219,25 @@ class Manager:
         profile = self.registry.get('aliases', {}).get(profile, profile)
         if profile not in self.registry['profiles']:
             raise ValueError('Unknown profile: ' + profile)
+        packages, files = self.resolve(self.registry['profiles'][profile])
+        return profile, packages, files
+
+    def resolve(self, selection):
+        """Packages (dependencies first) and destination files for a list of
+        package IDs; refuses unknown packages, cycles and conflicting files."""
         packages = []
         def visit(name, chain):
             if name in chain:
                 raise ValueError('Cyclic package dependency')
             if name in packages:
                 return
+            if name not in self.registry['packages']:
+                raise ValueError('Unknown package: ' + name)
             definition = self.registry['packages'][name]
             for dependency in definition.get('dependsOn', []):
                 visit(dependency, chain + [name])
             packages.append(name)
-        for name in self.registry['profiles'][profile]:
+        for name in selection:
             visit(name, [])
         files = {}
         for name in packages:
@@ -260,7 +270,110 @@ class Manager:
                 else:
                     files[key] = {'relative':path, 'source':str(source), 'hash':actual,
                         'shared':bool(entry.get('shared', False)), 'packages':[name]}
-        return profile, packages, files
+        return packages, files
+
+    # ---- profile editing ---------------------------------------------------
+    # Profiles are lists of package IDs in registry.json. Edits are checked
+    # (names, known packages, no conflicting files), the previous registry is
+    # copied to data/config-backups first, and the file is replaced
+    # atomically under the same lock as a switch. Play stays the empty profile.
+
+    RESERVED = ('status', 'list', 'dedupesaves')
+    NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _.()+-]{0,39}$')
+
+    def dependencies(self):
+        """Packages that are only there because others need them (the loader)."""
+        needed = {d for x in self.registry['packages'].values() for d in x.get('dependsOn', [])}
+        chosen = {p for profile in self.registry['profiles'].values() for p in profile}
+        return sorted(needed - chosen)
+
+    def mods(self):
+        """Packages a profile can tick, with their staged versions and dependencies."""
+        hidden = set(self.dependencies())
+        return [dict(self.package_info(name), package=name, dependsOn=definition.get('dependsOn', []))
+            for name, definition in self.registry['packages'].items() if name not in hidden]
+
+    def check_name(self, name, keep=None):
+        name = (name or '').strip()
+        if not self.NAME.match(name):
+            raise ValueError('Profile names use letters, digits, spaces and _ . ( ) + -, up to 40 characters')
+        if name.lower() in self.RESERVED:
+            raise ValueError(f'"{name}" is a command name')
+        taken = {x.lower() for x in self.registry['profiles']} | {x.lower() for x in self.registry.get('aliases', {})}
+        if keep is not None:
+            taken.discard(keep.lower())
+        if name.lower() in taken:
+            raise ValueError(f'A profile named "{name}" already exists')
+        return name
+
+    def save_profile(self, name, packages, original=None):
+        """Create a profile, or change one (original = its current name, to rename)."""
+        with locked(self.root / 'switch.lock'):
+            registry = load(self.registry_path)
+            profiles = registry['profiles']
+            if original is not None and original not in profiles:
+                raise ValueError('Unknown profile: ' + original)
+            self.registry = registry
+            name = self.check_name(name, keep=original)
+            selection = list(dict.fromkeys(packages))
+            hidden = set(self.dependencies())
+            if any(p in hidden for p in selection):
+                raise ValueError('Dependencies are added automatically; tick only mods')
+            if 'Play' in (name, original) and (selection or name != original):
+                raise ValueError('Play is the unmodded game: it cannot be renamed or given mods')
+            self.resolve(selection)  # unknown packages, cycles, conflicting files
+            installed = self.read_state()['profile']
+            if original is None:
+                profiles[name] = selection
+            else:
+                registry['profiles'] = {(name if key == original else key): (selection if key == original else value)
+                    for key, value in profiles.items()}
+                if name != original:
+                    registry['aliases'] = {k: (name if v == original else v) for k, v in registry.get('aliases', {}).items()}
+            self.write_registry(registry)
+            if original is not None and name != original and installed == original:
+                state = self.read_state(); state['profile'] = name; save(self.state_path, state)
+            return name
+
+    def delete_profile(self, name):
+        with locked(self.root / 'switch.lock'):
+            registry = load(self.registry_path)
+            self.registry = registry
+            if name not in registry['profiles']:
+                raise ValueError('Unknown profile: ' + name)
+            if name == 'Play':
+                raise ValueError('Play is the unmodded game and cannot be deleted')
+            if self.read_state()['profile'] == name:
+                raise ValueError(f'{name} is installed: apply another profile first')
+            del registry['profiles'][name]
+            registry['aliases'] = {k: v for k, v in registry.get('aliases', {}).items() if v != name}
+            self.write_registry(registry)
+
+    def write_registry(self, registry):
+        backups = self.root / 'config-backups'
+        backups.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime('%Y%m%dT%H%M%S')
+        shutil.copy2(self.registry_path, backups / f'registry-{stamp}-{uuid.uuid4().hex[:8]}.json')
+        save(self.registry_path, registry)
+        self.registry = registry
+
+    def overview(self):
+        """Everything the profile window shows, in one read."""
+        state = self.status()
+        installed_packages = state['packages']
+        profiles = []
+        for name, selection in self.registry['profiles'].items():
+            entry = {'name': name, 'mods': selection, 'installed': name == state['profile']}
+            try:
+                entry['packages'] = [x['package'] for x in self.profile_info(name)]
+                staged = {x['package']: x.get('version') for x in self.profile_info(name) if x.get('version')}
+                if entry['installed']:
+                    entry['outdated'] = (entry['packages'] != installed_packages or
+                        any(state['versions'].get(k) != v for k, v in staged.items()))
+            except (KeyError, ValueError, OSError) as error:
+                entry['error'] = str(error)
+            profiles.append(entry)
+        return {'state': state, 'profiles': profiles, 'mods': self.mods(), 'dependencies': self.dependencies()}
 
     def status(self):
         state = self.read_state()

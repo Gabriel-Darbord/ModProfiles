@@ -1,107 +1,183 @@
-"""Personal profile selector. Imports only the adjacent personal manager."""
+"""Personal profile window: a local page shown as an Edge app window.
+
+Imports only the adjacent personal manager. The server listens on 127.0.0.1
+only, answers only requests carrying this run's random token (in a header, so
+other web pages cannot send it) with the expected Host header, and runs one
+manager operation at a time. It stops when the window closes, after any
+operation in progress has finished.
+"""
+import ctypes
+import json
 import os
+import secrets
+import subprocess
 import sys
-import queue
 import threading
-import tkinter as tk
-from tkinter import ttk, messagebox
-from manager import Manager
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
 
+from manager import Manager, load, locked
+
+HOME = Path(__file__).resolve().parent
+PAGE = HOME / 'ui' / 'index.html'
 STEAM_LAUNCH = 'steam://rungameid/582010'
+EDGE = [Path(os.environ.get(v, '')) / 'Microsoft/Edge/Application/msedge.exe' for v in ('ProgramFiles(x86)', 'ProgramFiles')]
 
-def describe(info):
-    """One line per package: name and staged version. (Manifests' runtimeValidated
-    flag is never set by the builds, so it says nothing and is not shown.)"""
-    lines = []
-    for item in info:
-        text = item['package']
-        if 'version' in item:
-            text += ' ' + item['version']
-        if 'error' in item:
-            text += ' (' + item['error'] + ')'
-        lines.append(text)
-    return '\n'.join(lines) if lines else 'No mods: the unmodded game.'
 
-def main(check=False):
-    manager=Manager()
-    root=tk.Tk()
-    if check: root.withdraw()
-    root.title('Monster Hunter Mod Profiles')
-    root.geometry('520x330'); root.minsize(520,330)
-    frame=ttk.Frame(root,padding=18);frame.pack(fill='both',expand=True)
-    ttk.Label(frame,text='Monster Hunter Mod Profiles',font=('Segoe UI',16,'bold')).pack(anchor='w')
-    status=tk.StringVar(); details=tk.StringVar()
-    selection=tk.StringVar(value=manager.status()['profile'])
-    box=ttk.Combobox(frame,state='readonly',textvariable=selection,values=list(manager.registry['profiles']))
-    box.pack(fill='x',pady=(14,4))
-    ttk.Label(frame,textvariable=details,wraplength=480,foreground='#555').pack(anchor='w')
-    ttk.Separator(frame).pack(fill='x',pady=10)
-    ttk.Label(frame,textvariable=status,wraplength=480).pack(anchor='w')
-    def show_details(*_):
-        try: details.set(describe(manager.profile_info(selection.get())))
-        except Exception as error: details.set('Cannot read this profile: '+str(error))
-    selection.trace_add('write',show_details)
-    def display(state):
-        versions=', '.join(f'{name} {version}' for name,version in state.get('versions',{}).items())
-        status.set(f"Installed: {state['profile']}" + (f" ({versions})" if versions else '') +
-            f". Game {'running' if state['gameRunning'] else 'closed'}. " +
-            (f"Changed/missing files: {len(state['integrityIssues'])}." if state['integrityIssues'] else 'Files verified.'))
-    results=queue.Queue()
-    busy=False
-    def controls(enabled):
-        for button in (apply_button,refresh_button,launch_button): button.config(state='normal' if enabled else 'disabled')
-        box.config(state='readonly' if enabled else 'disabled')
-    def run(action,message,then=None):
-        nonlocal busy
-        if busy: return
-        busy=True
-        status.set(message)
-        controls(False)
-        def worker():
-            try: results.put((action(),None))
-            except Exception as error: results.put((None,str(error)))
-        threading.Thread(target=worker,daemon=True).start()
-        root.after(50,lambda:poll(then))
-    def poll(then):
-        nonlocal busy
-        try: state,error=results.get_nowait()
-        except queue.Empty:
-            root.after(50,lambda:poll(then));return
-        busy=False
-        controls(True)
-        if error:
-            status.set('Switch/check failed. See error details.')
-            messagebox.showerror('Mod Profiles',error)
-        else:
-            display(state)
-            if then: then(state)
-    def refresh():
-        run(manager.status,'Checking files…')
-    def apply():
-        profile=selection.get()
-        run(lambda:manager.switch(profile),f'Switching to {profile}…')
-    def launch():
-        def start(state):
-            if state['gameRunning']:
-                messagebox.showinfo('Mod Profiles','The game is already running.');return
-            if state['profile']!=selection.get() and not messagebox.askyesno('Mod Profiles',
-                    f"{state['profile']} is installed, not {selection.get()}. Launch anyway?"):
-                return
-            os.startfile(STEAM_LAUNCH)
-            status.set(status.get()+' Launching through Steam…')
-        run(manager.status,'Checking files…',start)
-    buttons=ttk.Frame(frame);buttons.pack(fill='x',side='bottom')
-    apply_button=ttk.Button(buttons,text='Apply profile',command=apply);apply_button.pack(side='left')
-    launch_button=ttk.Button(buttons,text='Launch game',command=launch);launch_button.pack(side='left',padx=8)
-    refresh_button=ttk.Button(buttons,text='Refresh',command=refresh);refresh_button.pack(side='right')
-    show_details()
-    display(manager.status())
-    # Let an in-flight transaction finish rather than terminating its worker.
-    root.protocol('WM_DELETE_WINDOW',lambda:status.set('Finishing the current operation…') if busy else root.destroy())
-    if check:
-        root.update_idletasks();assert len(box['values'])>=3 and details.get();root.destroy()
-        print('Personal profile selector controls verified, hidden.')
-    else:
-        root.mainloop()
+class App:
+    def __init__(self, manager):
+        self.manager = manager
+        self.token = secrets.token_urlsafe(24)
+        self.operation = threading.Lock()
+        self.last_seen = time.monotonic()
+        self.seen = False  # the page has called in at least once
 
-if __name__=='__main__':main('--check' in sys.argv)
+    def overview(self):
+        self.manager.registry = load(self.manager.registry_path)  # pick up edits made elsewhere
+        return self.manager.overview()
+
+    def call(self, path, body):
+        if path == '/api/heartbeat':
+            self.last_seen = time.monotonic(); self.seen = True; return {}
+        if not self.operation.acquire(blocking=False):
+            raise RuntimeError('Another operation is still running')
+        try:
+            if path == '/api/overview':
+                return self.overview()
+            if path == '/api/profile':
+                name = self.manager.save_profile(body.get('name'), body.get('mods', []), body.get('original'))
+                return dict(self.overview(), selected=name)
+            if path == '/api/delete':
+                self.manager.delete_profile(body.get('name'))
+                return self.overview()
+            if path == '/api/apply':
+                self.manager.switch(body.get('name'))
+                return self.overview()
+            if path == '/api/launch':
+                state = self.manager.status()
+                if state['gameRunning']:
+                    raise RuntimeError('The game is already running')
+                os.startfile(STEAM_LAUNCH)
+                return self.overview()
+            raise KeyError(path)
+        finally:
+            self.operation.release()
+
+
+def make_server(app, port=0):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def allowed(self):
+            host = self.headers.get('Host', '')
+            return host in (f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}')
+
+        def send(self, code, body, kind='application/json'):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode('utf-8')
+            self.send_response(code)
+            self.send_header('Content-Type', kind + '; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            if not self.allowed() or url.path != '/' or parse_qs(url.query).get('t') != [app.token]:
+                return self.send(403, {'error': 'forbidden'})
+            page = PAGE.read_text(encoding='utf-8').replace('__TOKEN__', app.token)
+            self.send(200, page.encode('utf-8'), 'text/html')
+
+        def do_POST(self):
+            if not self.allowed() or not secrets.compare_digest(self.headers.get('X-Token', ''), app.token):
+                return self.send(403, {'error': 'forbidden'})
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+                body = json.loads(self.rfile.read(length) or b'{}') if length else {}
+                self.send(200, app.call(urlparse(self.path).path, body))
+            except KeyError as error:
+                self.send(404, {'error': 'unknown request ' + str(error)})
+            except (ValueError, RuntimeError, OSError, TypeError) as error:
+                self.send(400, {'error': str(error)})
+
+    return ThreadingHTTPServer(('127.0.0.1', port), Handler)
+
+
+def message(text):
+    ctypes.windll.user32.MessageBoxW(0, text, 'Monster Hunter Mod Profiles', 0x10)
+
+
+def open_window(url):
+    edge = next((p for p in EDGE if p.is_file()), None)
+    if edge is None:
+        os.startfile(url); return None
+    profile = HOME / 'data' / 'edge-window'  # its own Edge profile, so the window is a separate process
+    return subprocess.Popen([str(edge), f'--app={url}', f'--user-data-dir={profile}', '--window-size=980,680',
+        '--no-first-run', '--no-default-browser-check'])
+
+
+def main():
+    data = HOME / 'data'
+    single = locked(data / 'profiles-window.lock')
+    try:
+        single.__enter__()
+    except RuntimeError:
+        # Already open: show the existing window again.
+        try: open_window(json.loads((data / 'profiles-window.json').read_text(encoding='utf-8'))['url'])
+        except (OSError, ValueError, KeyError): message('The profile window is already starting.')
+        return
+    try:
+        app = App(Manager())
+        server = make_server(app)
+        url = f'http://127.0.0.1:{server.server_port}/?t={app.token}'
+        (data / 'profiles-window.json').write_text(json.dumps({'url': url}), encoding='utf-8')
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        window = open_window(url)
+        # The page calls in every 5 s while the window is open. Stop once it has
+        # gone quiet: sooner if the window's process has ended (Edge may also
+        # hand the window to a process already running, so that alone is not enough).
+        while True:
+            time.sleep(1)
+            quiet = time.monotonic() - app.last_seen
+            exited = window is not None and window.poll() is not None
+            if (exited and quiet > 8) or quiet > (20 if app.seen else 90):
+                with app.operation:  # let a running switch finish
+                    break
+        server.shutdown()
+        (data / 'profiles-window.json').unlink(missing_ok=True)
+    except Exception as error:
+        message(f'The profile window could not start:\n{error}')
+        raise
+    finally:
+        single.__exit__(None, None, None)
+
+
+def check():
+    """Serve the real registry read-only and check the request guards."""
+    import http.client
+    app = App(Manager())
+    server = make_server(app)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_port
+    def request(method, path, headers=None, body=None):
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+        connection.request(method, path, body=body, headers=headers or {})
+        response = connection.getresponse(); data = response.read(); connection.close()
+        return response.status, data
+    assert request('GET', '/')[0] == 403
+    assert request('GET', f'/?t={app.token}', {'Host': 'evil.example'})[0] == 403
+    status, page = request('GET', f'/?t={app.token}')
+    assert status == 200 and app.token.encode() in page and b'__TOKEN__' not in page
+    assert request('POST', '/api/overview', {'X-Token': 'wrong'})[0] == 403
+    status, data = request('POST', '/api/overview', {'X-Token': app.token, 'Content-Type': 'application/json'}, b'{}')
+    overview = json.loads(data)
+    assert status == 200 and any(p['name'] == 'Play' for p in overview['profiles']) and overview['mods']
+    server.shutdown()
+    print('Profile window server verified: token, Host guard, page and overview (read-only).')
+
+
+if __name__ == '__main__':
+    check() if '--check' in sys.argv else main()
