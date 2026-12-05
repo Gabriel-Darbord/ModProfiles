@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import os
 import shutil
 import uuid
 
@@ -104,6 +105,9 @@ class Manager:
         self.saves = Path(self.registry['saveRoot']).resolve()
         self.root = Path(state_root or HOME / 'data').resolve()
         self.state_path = self.root / 'state.json'
+        # Save backups are stored once per distinct content (named by SHA-256);
+        # each switch journal records which stored copy matches the save it saw.
+        self.save_store = self.root / 'save-store'
         self.process_check = process_check
         self.copy = copy_new
 
@@ -133,6 +137,81 @@ class Manager:
                 raise ValueError('Duplicate inventory path')
             seen.add(key); self.destination(record['relative'])
         return result
+
+    def package_info(self, name):
+        """Version details a package's staged manifest declares, if any."""
+        definition = self.registry['packages'][name]
+        if 'packagePointer' not in definition:
+            return {}
+        try:
+            manifest = load(load(definition['packagePointer'])['manifest'])
+        except (OSError, ValueError, KeyError):
+            return {'error': 'manifest unreadable'}
+        return {k: manifest[k] for k in ('version', 'runtimeValidated', 'mode') if k in manifest}
+
+    def profile_info(self, profile):
+        """Packages a profile installs (dependencies first) with their staged versions."""
+        profile = self.registry.get('aliases', {}).get(profile, profile)
+        packages = []
+        def visit(name):
+            if name in packages:
+                return
+            for dependency in self.registry['packages'][name].get('dependsOn', []):
+                visit(dependency)
+            packages.append(name)
+        for name in self.registry['profiles'][profile]:
+            visit(name)
+        return [dict(self.package_info(name), package=name) for name in packages]
+
+    def backup_save(self, source):
+        """Copy a save file into the content-addressed store, once per distinct content."""
+        self.save_store.mkdir(parents=True, exist_ok=True)
+        temporary = self.save_store / (uuid.uuid4().hex + '.tmp')
+        self.copy(source, temporary)
+        stored = self.save_store / digest(temporary)
+        if stored.exists() and digest(stored) == stored.name:
+            temporary.unlink()
+        else:
+            temporary.replace(stored)
+        return stored
+
+    def dedupe_saves(self):
+        """Replace duplicate save copies in older sessions with hard links into the store.
+        Journal paths stay valid and every byte stays readable; only duplicate storage goes."""
+        linked = freed = 0
+        for session in sorted((self.root / 'sessions').glob('*/saves')):
+            for path in sorted(p for p in session.rglob('*') if p.is_file()):
+                hash_ = digest(path)
+                stored = self.save_store / hash_
+                if not stored.exists():
+                    self.save_store.mkdir(parents=True, exist_ok=True)
+                    copy_new(path, stored)
+                if os.path.samefile(path, stored):
+                    continue
+                if digest(stored) != hash_:
+                    raise ValueError('Save store entry corrupted: ' + str(stored))
+                temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.link')
+                os.link(stored, temporary)
+                size = path.stat().st_size
+                temporary.replace(path)
+                linked += 1; freed += size
+        return {'linked': linked, 'freedBytes': freed}
+
+    def prune_empty(self, names):
+        """Remove folders our removals left empty, below nativePC only."""
+        floor = self.game / 'nativePC'
+        for name in names:
+            parent = self.destination(name).parent
+            while parent != floor and floor in parent.parents:
+                try:
+                    if any(parent.iterdir()):
+                        break
+                    if getattr(parent.stat(follow_symlinks=False), 'st_file_attributes', 0) & 0x400:
+                        break
+                    parent.rmdir()
+                except OSError:
+                    break
+                parent = parent.parent
 
     def desired(self, profile):
         profile = self.registry.get('aliases', {}).get(profile, profile)
@@ -190,7 +269,8 @@ class Manager:
             target = self.destination(record['relative'])
             if not target.exists() or digest(target) != record['hash']:
                 integrity.append(record['relative'])
-        return {'profile':state['profile'], 'packages':state['packages'], 'gameRunning':self.process_check(self.game),
+        return {'profile':state['profile'], 'packages':state['packages'], 'versions':state.get('versions', {}),
+            'gameRunning':self.process_check(self.game),
             'filesTracked':len(state['records']), 'ownedFiles':sum(bool(x['owned']) for x in state['records']),
             'integrityIssues':integrity, 'session':state.get('session')}
 
@@ -238,9 +318,8 @@ class Manager:
                         continue
                     for source in sorted(remote.rglob('*')):
                         if source.is_file():
-                            target = session / 'saves' / account.name / source.relative_to(remote)
-                            self.copy(source,target)
-                            saves.append({'source':str(source),'backup':str(target),'hash':digest(target)})
+                            target = self.backup_save(source)
+                            saves.append({'source':str(source),'backup':str(target),'hash':target.name})
                 if not any(Path(x['source']).name == 'SAVEDATA1000' for x in saves):
                     raise ValueError('SAVEDATA1000 backup required before enabling mods')
             for operation in operations:
@@ -287,9 +366,11 @@ class Manager:
                         records.append(dict(want,owned=bool(operation['create'] or previous and previous['owned'])))
                     elif previous and (operation['retain'] or not previous['owned']):
                         records.append(previous)
+                versions = {name: info['version'] for name in packages if 'version' in (info := self.package_info(name))}
                 save(self.state_path,{'schema':1,'gameRoot':str(self.game),'profile':profile,'packages':packages,
-                    'records':records,'session':str(session),'saves':saves})
+                    'versions':versions,'records':records,'session':str(session),'saves':saves})
                 journal['state']='complete'; save(journal_path,journal)
+                self.prune_empty(journal['removed'])
             except BaseException as error:
                 failures=[]
                 for operation in operations:
@@ -316,11 +397,15 @@ class Manager:
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('profile',nargs='?',default='Status')
+    parser.add_argument('profile',nargs='?',default='Status',
+        help="a profile name, Status, List (profiles and staged versions) or DedupeSaves")
     args=parser.parse_args()
     try:
         manager=Manager()
-        result=manager.status() if args.profile=='Status' else manager.switch(args.profile)
+        if args.profile=='Status': result=manager.status()
+        elif args.profile=='List': result={name: manager.profile_info(name) for name in manager.registry['profiles']}
+        elif args.profile=='DedupeSaves': result=manager.dedupe_saves()
+        else: result=manager.switch(args.profile)
         print(json.dumps(result,indent=2))
     except (ValueError,RuntimeError,OSError,KeyError) as error:
         raise SystemExit(str(error))
