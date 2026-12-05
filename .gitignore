@@ -1,0 +1,9 @@
+# Personal state: save backups, journals, installed inventory
+data/
+# Archived pre-separation scripts and histories (138 MB), kept on disk only
+legacy/
+# Third-party loader binaries (SharpPluginLoader 2.0.0 release files)
+vendor/
+tests/
+__pycache__/
+*.pyc
