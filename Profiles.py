@@ -114,11 +114,31 @@ def message(text):
     ctypes.windll.user32.MessageBoxW(0, text, 'Monster Hunter Mod Profiles', 0x10)
 
 
+WINDOW_PROFILE = HOME / 'data' / 'edge-window'  # its own Edge profile, so the window is a separate process
+
+
+def window_open(profile=WINDOW_PROFILE):
+    # Edge keeps <profile>\lockfile open, unshared, while that profile runs, and
+    # deletes it on exit (checked 2026-12-20). Heartbeats alone were not enough:
+    # Edge slows a minimized or hidden window's timers to about once a minute,
+    # so the server stopped while the user played and Refresh said "Failed to fetch".
+    lock = profile / 'lockfile'
+    if not lock.exists():
+        return False
+    try:
+        with open(lock, 'a'):
+            return False   # left over from a crash: nobody holds it
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def open_window(url):
     edge = next((p for p in EDGE if p.is_file()), None)
     if edge is None:
         os.startfile(url); return None
-    profile = HOME / 'data' / 'edge-window'  # its own Edge profile, so the window is a separate process
+    profile = WINDOW_PROFILE
     return subprocess.Popen([str(edge), f'--app={url}', f'--user-data-dir={profile}', '--window-size=980,680',
         '--no-first-run', '--no-default-browser-check'])
 
@@ -140,11 +160,13 @@ def main():
         (data / 'profiles-window.json').write_text(json.dumps({'url': url}), encoding='utf-8')
         threading.Thread(target=server.serve_forever, daemon=True).start()
         window = open_window(url)
-        # The page calls in every 5 s while the window is open. Stop once it has
-        # gone quiet: sooner if the window's process has ended (Edge may also
-        # hand the window to a process already running, so that alone is not enough).
+        # Runs while the window's Edge profile is open (its lockfile). Without Edge
+        # (default browser), the page's calls every 5 s keep it: it stops once
+        # they have gone quiet.
         while True:
             time.sleep(1)
+            if window is not None and window_open():
+                continue
             quiet = time.monotonic() - app.last_seen
             exited = window is not None and window.poll() is not None
             if (exited and quiet > 8) or quiet > (20 if app.seen else 90):

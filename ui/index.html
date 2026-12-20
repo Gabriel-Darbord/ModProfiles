@@ -122,8 +122,13 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>'
 let data = null, selected = null, draft = null, busy = false;
 
 async function api(path, body = {}) {
-  const response = await fetch('/api/' + path, { method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN }, body: JSON.stringify(body) });
+  let response;
+  try {
+    response = await fetch('/api/' + path, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN }, body: JSON.stringify(body) });
+  } catch (error) {
+    throw new Error('The profile window\'s helper has stopped: close this window and open Monster Hunter Profiles again.');
+  }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || response.statusText);
   return result;
@@ -277,6 +282,7 @@ $('launch').onclick = async () => {
 
 setInterval(() => api('heartbeat').catch(() => {}), 5000);
 api('heartbeat').catch(() => {});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) api('heartbeat').catch(() => {}); });
 run('Loading…', () => api('overview'));
 </script>
 </body>

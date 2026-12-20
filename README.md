@@ -6,7 +6,7 @@ Open the desktop shortcut "Monster Hunter Profiles" (or Profiles.cmd). The windo
 
 Rules: Play is the unmodded game (no mods, cannot be renamed or deleted); the installed profile cannot be deleted (apply another first) but can be renamed; names use letters, digits, spaces and _ . ( ) + -, and cannot be Status, List or DedupeSaves. A profile whose mods would write different bytes to the same file is refused when saved. Every edit first copies registry.json to data/config-backups.
 
-The window is a local page (`ui/index.html`) served by Profiles.py on 127.0.0.1 and shown as an Edge app window with its own Edge profile (`data/edge-window`). Only requests carrying that run's random token, sent in a header, with the expected Host are answered, and one operation runs at a time. The server stops about 10 seconds after the window closes, after any switch in progress has finished; opening the shortcut again while it runs brings up the same session.
+The window is a local page (`ui/index.html`) served by Profiles.py on 127.0.0.1 and shown as an Edge app window with its own Edge profile (`data/edge-window`). Only requests carrying that run's random token, sent in a header, with the expected Host are answered, and one operation runs at a time. The server runs as long as that Edge profile is open (Edge's `lockfile` in it, held while it runs), so a minimized window still refreshes; before 2026-12-20 it relied on the page's calls every 5 s, which Edge slows to about one a minute in a hidden window, and Refresh then said "Failed to fetch". It stops about 10 seconds after the window closes, after any switch in progress has finished; opening the shortcut again while it runs brings up the same session.
 
 From a terminal:
 
