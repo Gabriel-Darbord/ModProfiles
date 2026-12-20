@@ -22,6 +22,7 @@ from manager import Manager, load, locked
 
 HOME = Path(__file__).resolve().parent
 PAGE = HOME / 'ui' / 'index.html'
+ICONS = {'/icon.png': (HOME / 'ui' / 'icon.png', 'image/png'), '/favicon.ico': (HOME / 'ui' / 'icon.ico', 'image/x-icon')}
 STEAM_LAUNCH = 'steam://rungameid/582010'
 EDGE = [Path(os.environ.get(v, '')) / 'Microsoft/Edge/Application/msedge.exe' for v in ('ProgramFiles(x86)', 'ProgramFiles')]
 
@@ -78,7 +79,7 @@ def make_server(app, port=0):
         def send(self, code, body, kind='application/json'):
             data = body if isinstance(body, bytes) else json.dumps(body).encode('utf-8')
             self.send_response(code)
-            self.send_header('Content-Type', kind + '; charset=utf-8')
+            self.send_header('Content-Type', kind if kind.startswith('image/') else kind + '; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
@@ -86,6 +87,9 @@ def make_server(app, port=0):
 
         def do_GET(self):
             url = urlparse(self.path)
+            if self.allowed() and url.path in ICONS:   # the window and taskbar icon: no token needed, nothing private
+                path, kind = ICONS[url.path]
+                return self.send(200, path.read_bytes(), kind)
             if not self.allowed() or url.path != '/' or parse_qs(url.query).get('t') != [app.token]:
                 return self.send(403, {'error': 'forbidden'})
             page = PAGE.read_text(encoding='utf-8').replace('__TOKEN__', app.token)

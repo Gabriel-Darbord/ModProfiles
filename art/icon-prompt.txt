@@ -1,0 +1,8 @@
+Generated using the built-in image generation tool.
+
+Use case: logo-brand.
+Asset type: finished 1024x1024 PNG app icon for a personal game mod-profile manager that switches between sets of mods for a monster-hunting action game.
+Backdrop: a near-black charcoal rounded square filling the canvas edge to edge, with broad rounded corners and a very subtle gradient from #111215 to #1a1c21. No outer margin or surrounding mockup.
+Subject: one original centered emblem made of exactly three stacked rounded rectangular cards, slightly fanned so the two rear cards are visibly offset behind the front card. Use substantial simple card silhouettes with restrained charcoal-gray highlights to clearly separate the three layers. Across the front/top card, a bold warm amber-orange claw scratch made of exactly three parallel diagonal slashes. The slashes should be broad, clean, slightly tapered, and evenly spaced, using #f0a040 as the main accent. Make the cards and claw mark large and visually balanced within the square.
+Style: flat-to-semi-flat icon design, crisp edges, simple bold filled shapes, high contrast, minimal and polished, subtle highlights only. Prioritize a strong silhouette and clear recognition when reduced to 16x16 and 32x32; use generous gaps and no fine detail.
+Constraints: no existing game logos, no brand names, no text, no letters, no numbers, no watermark. No additional emblems, no monsters, no decorative scratches beyond the three primary slashes, no busy texture, no fine outlines, no dramatic lighting or 3D perspective. Deliver one finished square app icon, not a presentation sheet.
