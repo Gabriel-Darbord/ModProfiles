@@ -22,7 +22,8 @@ def write(path, data):
 
 class Source:
     def __init__(self): self.assets = {}
-    def latest(self): return 'v1'
+    def index(self): return self.assets['index.json']
+    def get(self, url): return self.assets[url]
     def fetch(self, tag, asset): return self.assets[asset]
 
     def publish(self, mod, version, app=b'app 1'):
@@ -33,7 +34,7 @@ class Source:
             self.assets[asset] = stream.getvalue()
             hashes = {n: hashlib.sha256(d).hexdigest() for n, d in files.items()}
             return dict(more, asset=asset, sha256=hashlib.sha256(stream.getvalue()).hexdigest(), files=hashes, build=build_id(hashes))
-        self.assets['index.json'] = json.dumps({'schema': 1, 'exeSha256': digest(game / 'MonsterHunterWorld.exe'),
+        self.assets['index.json'] = json.dumps({'schema': 1, 'release': 'v1', 'exeSha256': digest(game / 'MonsterHunterWorld.exe'),
             'app': pack('app.zip', {'manager.py': app}),
             'packages': {
                 'Loader': pack('Loader.zip', {'winmm.dll': b'loader'}, version='2', dependsOn=[], allowedPrefixes=['winmm.dll'], shared=True),
@@ -87,6 +88,27 @@ assert [p['outdated'] for p in manager.overview()['profiles'] if p['installed']]
 manager.process_check = lambda p: False
 manager.switch('Everything'); assert (game / MOD).read_bytes() == b'mod 3'
 
+# Files that belong to the game are made here from its own archive (or fetched
+# from where they are public), checked, and reused when unchanged.
+KEY = bytes(range(16)); plain = b'....template....' * 4
+write(game / 'chunk/chunkG0.bin', b'head' + bytes(b ^ KEY[i % 16] for i, b in enumerate(plain)))
+MADE, ICON = 'nativePC/plugins/CSharp/Mod/made.sobj', 'nativePC/plugins/CSharp/Mod/icon.png'
+def with_made(version):
+    source.publish({MOD: b'mod 3'}, version, b'app 2')
+    index = json.loads(source.assets['index.json']); mod = index['packages']['Mod']
+    mod['files'] |= {MADE: hashlib.sha256(b'template').hexdigest(), ICON: hashlib.sha256(b'icon').hexdigest()}
+    mod['made'] = {MADE: {'archive': 'chunkG0.bin', 'blocks': [[4, 0, 64, KEY.hex()]], 'skip': 4, 'size': 8}, ICON: {'url': 'https://icon'}}
+    mod['build'] = 'made ' + version; source.assets['index.json'] = json.dumps(index).encode()
+with_made('3.1'); source.assets['https://icon'] = b'other'
+refuses(updates.update, 'Damaged file'); source.assets['https://icon'] = b'icon'
+updates.update(); assert (game / MADE).read_bytes() == b'template' and (game / ICON).read_bytes() == b'icon'
+del source.assets['https://icon']; write(game / 'chunk/chunkG0.bin', bytes(68))
+with_made('3.2'); updates.update(); assert manager.status()['versions']['Mod'] == '3.2'
+shutil.rmtree(home / 'packages/Mod'); source.assets['https://icon'] = b'icon'
+refuses(updates.update, 'not the version')
+source.publish({MOD: b'mod 3'}, '3', b'app 2'); updates.update()
+assert not (game / MADE).exists()
+
 # Damaged or unexpected downloads change nothing.
 source.publish({MOD: b'mod 4'}, '4', b'app 2'); good = source.assets['Mod.zip']
 source.assets['Mod.zip'] = good[:-1] + b'x'
@@ -105,4 +127,4 @@ manager.switch('Play'); assert not (game / MOD).exists() and not (game / 'winmm.
 registry = load(home / 'registry.json'); del registry['channel']; manager.registry = registry
 assert Updates(manager, source, home).check() == {'enabled': False}
 shutil.rmtree(ROOT)
-print('Update checks passed: setup, adoption of the hand-extracted zip, check, update, game running, damaged downloads, rerun, no channel.')
+print('Update checks passed: setup, adoption of the hand-extracted zip, check, update, game running, files made from the game, damaged downloads, rerun, no channel.')

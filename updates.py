@@ -1,13 +1,15 @@
 """Mods from GitHub: find, download and stage the published builds.
 
 Only for copies made by Setup.cmd, whose registry.json names a channel (a
-private GitHub repository). On the development PC the mods are staged by their
-own build scripts, there is no channel, and nothing here does anything.
+public GitHub repository; nobody signs in). On the development PC the mods are
+staged by their own build scripts, there is no channel, and nothing here runs.
 
 A release made by Release.py holds index.json, one zip per mod and the manager
-itself. Downloads go through the GitHub CLI, which holds the sign-in; this tool
-never sees a token. Every zip and every file in it is checked against the
+itself. Files that belong to the game are not in it: the index says how to copy
+them out of this PC's own game archives. Every file is checked against the
 index before it is staged. Staging never touches the game: Manager.switch does.
+
+Archive block layout and keys: JodoZT/MHWNoChunk (MIT, third-party-MHWNoChunk.txt).
 """
 import hashlib
 import io
@@ -15,9 +17,11 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
+import urllib.error
+import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from manager import HOME, Manager, digest, load, locked, relative, save
@@ -32,33 +36,51 @@ def build_id(files):
 
 
 class GitHub:
-    """The latest release of a repository, read through the GitHub CLI."""
+    """The latest release of a public repository, through its plain download links
+    (no API, so no sign-in and no hourly limit)."""
     def __init__(self, repository):
-        self.repository = repository
+        self.base = f'https://github.com/{repository}/releases/'
 
-    def run(self, *arguments):
-        places = [Path(os.environ.get(v, '')) / p for v, p in
-            (('ProgramFiles', 'GitHub CLI/gh.exe'), ('LOCALAPPDATA', 'Programs/GitHub CLI/gh.exe'))]
-        gh = shutil.which('gh') or next((str(p) for p in places if p.is_file()), None)
-        if gh is None:
-            raise RuntimeError('GitHub CLI is missing: run Setup.cmd again')
-        try:
-            result = subprocess.run([gh, *arguments], capture_output=True, timeout=300, stdin=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW, env=dict(os.environ, GH_PROMPT_DISABLED='1'))
-        except subprocess.TimeoutExpired as error:
-            raise RuntimeError('GitHub did not answer in time') from error
-        if result.returncode:
-            text = result.stderr.decode('utf-8', 'replace').strip()
-            if 'auth login' in text:
-                text = 'not signed in to GitHub: run Setup.cmd again'
-            raise RuntimeError(text or 'GitHub CLI failed')
-        return result.stdout
+    def get(self, url):
+        if not url.startswith('https://'):
+            raise ValueError('Refused address: ' + url)
+        for attempt in (1, 2, 3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'mod-profiles'}), timeout=60) as reply:
+                    return reply.read()
+            except urllib.error.HTTPError as error:
+                if error.code < 500 or attempt == 3:
+                    raise RuntimeError(f'Download failed ({error.code}): {url}') from error
+            except OSError as error:
+                if attempt == 3:
+                    raise RuntimeError('GitHub could not be reached: check the Internet connection') from error
 
-    def latest(self):
-        return self.run('api', f'repos/{self.repository}/releases/latest', '--jq', '.tag_name').decode().strip()
+    def index(self):
+        return self.get(self.base + 'latest/download/index.json')
 
     def fetch(self, tag, asset):
-        return self.run('release', 'download', tag, '-R', self.repository, '-p', asset, '-O', '-')
+        return self.get(f'{self.base}download/{tag}/{asset}')
+
+
+def from_game(game, recipe):
+    """One file, copied out of this PC's own game archives."""
+    data = bytearray()
+    with (game / 'chunk' / relative(recipe['archive'])).open('rb') as archive:
+        for start, stored, size, key in recipe['blocks']:
+            archive.seek(start)
+            block = archive.read(stored or size)
+            if stored:
+                try:
+                    import ooz
+                except ImportError as error:
+                    raise RuntimeError('A part of this program is missing: run Setup.cmd again') from error
+                try:
+                    block = ooz.decompress(block, size)
+                except Exception as error:
+                    raise RuntimeError('This game is not the version the mods were made for') from error
+            mask = (bytes.fromhex(key) * (size // 16 + 1))[:len(block)]
+            data += (int.from_bytes(block, 'little') ^ int.from_bytes(mask, 'little')).to_bytes(len(block), 'little')
+    return bytes(data[recipe['skip']:recipe['skip'] + recipe['size']])
 
 
 class Updates:
@@ -76,11 +98,10 @@ class Updates:
             return {}
 
     def index(self):
-        tag = self.source.latest()
-        index = json.loads(self.source.fetch(tag, 'index.json'))
+        index = json.loads(self.source.index())
         if index.get('schema') != SCHEMA:
             raise RuntimeError('This profile manager is too old for the latest release: download Setup again from GitHub')
-        return tag, index
+        return index['release'], index
 
     def compare(self, index):
         changes = []
@@ -100,28 +121,46 @@ class Updates:
         changes, app = self.compare(index)
         return {'enabled': True, 'release': tag, 'mods': changes, 'app': app}
 
-    def download(self, tag, entry, target):
-        """Fetch a zip and unpack exactly the files the index lists into a new folder."""
+    def download(self, tag, entry, target, previous=None):
+        """Fetch a zip, add the files made on this PC, and unpack exactly what the
+        index lists into a new folder."""
         data = self.source.fetch(tag, entry['asset'])
         if hashlib.sha256(data).hexdigest() != entry['sha256']:
             raise RuntimeError('Download damaged: ' + entry['asset'])
+        files, made = entry['files'], entry.get('made', {})
+
+        def write(name, content):
+            if hashlib.sha256(content).hexdigest() != files[name]:
+                raise RuntimeError('This game is not the version the mods were made for: ' + name
+                    if 'archive' in made.get(name, {}) else 'Damaged file in ' + entry['asset'] + ': ' + name)
+            path = target / relative(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+
+        def make(name):
+            old = previous / name if previous else None
+            if old and old.is_file() and digest(old) == files[name]:
+                write(name, old.read_bytes())       # unchanged since the last build
+            elif 'archive' in made[name]:
+                write(name, from_game(self.manager.game, made[name]))
+            else:
+                write(name, self.source.get(made[name]['url']))
+
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            if sorted(archive.namelist()) != sorted(entry['files']):
+            if sorted(archive.namelist() + list(made)) != sorted(files):
                 raise RuntimeError('Unexpected files in ' + entry['asset'])
-            for name, expected in entry['files'].items():
-                content = archive.read(name)
-                if hashlib.sha256(content).hexdigest() != expected:
-                    raise RuntimeError('Damaged file in ' + entry['asset'] + ': ' + name)
-                path = target / relative(name)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(content)
+            for name in archive.namelist():
+                write(name, archive.read(name))
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(make, made))
 
     def stage(self, tag, name, package):
         folder = self.home / 'packages' / relative(name)
         target = folder / package['build'][:16]
         if target.exists():     # left by an interrupted download
             shutil.rmtree(target)
-        self.download(tag, package, target)
+        staged = self.staged(name).get('manifest')
+        self.download(tag, package, target, Path(staged).parent if staged else None)
         save(target / 'manifest.json', {'schema': 1, 'version': package['version'], 'files': [
             {'relative': path, 'source': str(target / path), 'hash': hash_, 'shared': bool(package.get('shared'))}
             for path, hash_ in package['files'].items()]})
@@ -233,8 +272,11 @@ def setup(home=HOME, source=None, places=find_game):
             'exeSha256': '', 'aliases': {}, 'packages': {}, 'profiles': None})
     manager = Manager(registry_path, home / 'data')
     print('Game:', manager.game)
+    updates = Updates(manager, source, home)
+    if digest(manager.game / 'MonsterHunterWorld.exe') != updates.index()[1]['exeSha256']:
+        raise RuntimeError('this game is not the version the mods were made for. Let Steam update it, then run Setup again')
     print('Downloading the mods from GitHub...')
-    result = Updates(manager, source, home).install()
+    result = updates.install()
     for change in result['mods']:
         print(f"  {change['package']} {change['to']}")
     adopted = adopt(manager, load(home / 'zip-20261228.json'))
@@ -243,9 +285,6 @@ def setup(home=HOME, source=None, places=find_game):
         if adopted['changed']:
             print('These differ from the zip and must be deleted by hand before applying a profile:')
             print('  ' + '\n  '.join(adopted['changed'][:20]))
-    if digest(manager.game / 'MonsterHunterWorld.exe') != manager.registry['exeSha256']:
-        print('WARNING: this game is not the build the mods were made for, so no profile can be applied.')
-        print('Let Steam update the game, then try again.')
     return manager
 
 

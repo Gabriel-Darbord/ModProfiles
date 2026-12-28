@@ -4,8 +4,9 @@ python Release.py             build releases/<tag>/ and show what changed
 python Release.py --publish   also make the GitHub release
 
 Other PCs' profile windows then offer the update. Reads the staged packages
-only; never touches the game. The zips hold data derived from the game: the
-repository must stay private, which is checked before publishing.
+only; never touches the game. Releases are public: files that belong to the
+game are left out, and recipe.json (see MakeRecipe.py) tells the other PC how to
+make them. A game file without a recipe stops the release.
 """
 import argparse
 import hashlib
@@ -15,12 +16,13 @@ import time
 import zipfile
 from pathlib import Path
 
-from manager import HOME, Manager, save
+from manager import HOME, Manager, load, save
 from updates import REPOSITORY, SCHEMA, GitHub, build_id
 
 LEFT_OUT = {'DevGuide'}    # only useful next to Claude on the development PC
 LOADER = {'SharpPluginLoader': '2.0.0'}
 APP = ['manager.py', 'Profiles.py', 'updates.py', 'Setup.cmd', 'Setup.ps1', 'README.md', 'zip-20261228.json',
+    'third-party-SharpPluginLoader.txt', 'third-party-MHWNoChunk.txt',
     'ui/index.html', 'ui/icon.png', 'ui/icon.ico']
 # Settings that hold a folder of this PC. ProgramData exists and is writable
 # on every PC, and BeTheMonster only accepts an absolute folder.
@@ -39,17 +41,26 @@ def content(record):
     return data
 
 
-def pack(folder, asset, files):
-    """Write a zip of {name: bytes}; returns its index entry."""
+def pack(folder, asset, files, recipes=()):
+    """Write a zip of {name: bytes}, without the files that have a recipe; returns its index entry."""
     with zipfile.ZipFile(folder / asset, 'w', zipfile.ZIP_DEFLATED) as archive:
         for name, data in files.items():
+            if name in recipes:
+                continue
+            if name.startswith('nativePC/') and (not name.startswith('nativePC/plugins/') or name.endswith('.png')):
+                raise SystemExit('Game file without a recipe, run MakeRecipe.py: ' + name)
             archive.writestr(name, data)
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    made = {name: {k: v for k, v in recipes[name].items() if k != 'sha256'} for name in files if name in recipes}
+    if any(recipes[name]['sha256'] != hashes[name] for name in made):
+        raise SystemExit('recipe.json is out of date: run MakeRecipe.py')
     return {'asset': asset, 'sha256': hashlib.sha256((folder / asset).read_bytes()).hexdigest(),
-        'build': build_id(hashes), 'files': hashes}
+        'build': build_id(hashes), 'files': hashes, 'made': made}
 
 
-def build(manager, folder):
+def build(manager, folder, tag):
+    recipe = load(HOME / 'recipe.json')
+    recipes = recipe['game'] | recipe['web']
     chosen = [name for name in manager.registry['packages'] if name not in LEFT_OUT]
     _, files = manager.resolve(chosen)
     packages = {}
@@ -58,12 +69,14 @@ def build(manager, folder):
         own = {r['relative']: content(r) for r in files.values() if r['packages'][0] == name}
         if name == 'PickupAll':
             own['nativePC/plugins/CSharp/PickupAll/LICENSE.txt'] = (HOME.parent / 'PickupAll/LICENSE').read_bytes()
-        packages[name] = dict(pack(folder, name + '.zip', own),
+        if name == 'SharpPluginLoader':
+            own['nativePC/plugins/CSharp/Loader/LICENSE.txt'] = (HOME / 'third-party-SharpPluginLoader.txt').read_bytes()
+        packages[name] = dict(pack(folder, name + '.zip', own, recipes),
             version=LOADER.get(name) or manager.package_info(name)['version'],
             dependsOn=definition.get('dependsOn', []), allowedPrefixes=definition['allowedPrefixes'],
             shared=name in LOADER)
     app = pack(folder, 'MonsterHunterProfiles-Setup.zip', {name: (HOME / name).read_bytes() for name in APP})
-    index = {'schema': SCHEMA, 'exeSha256': manager.registry['exeSha256'], 'app': app, 'packages': packages,
+    index = {'schema': SCHEMA, 'release': tag, 'exeSha256': manager.registry['exeSha256'], 'app': app, 'packages': packages,
         'profiles': {name: [m for m in mods if m not in LEFT_OUT] for name, mods in manager.registry['profiles'].items()}}
     save(folder / 'index.json', index)
     return index
@@ -76,12 +89,12 @@ def main():
     tag = time.strftime('v%Y.%m.%d-%H%M')
     folder = HOME / 'releases' / tag
     folder.mkdir(parents=True)
-    index = build(Manager(), folder)
+    index = build(Manager(), folder, tag)
     github = GitHub(REPOSITORY)
     try:
-        previous = json.loads(github.fetch(github.latest(), 'index.json'))
+        previous = json.loads(github.index())
     except RuntimeError as error:
-        if 'no assets match' not in str(error):
+        if '(404)' not in str(error):
             raise
         previous = {'packages': {}, 'app': {}}
     notes = []
@@ -97,8 +110,6 @@ def main():
     print('\n'.join(notes) or 'Nothing changed.')
     print(folder)
     if args.publish and notes:
-        if github.run('api', 'repos/' + REPOSITORY, '--jq', '.private').strip() != b'true':
-            raise SystemExit('The repository is not private: the zips hold game data')
         subprocess.run(['gh', 'release', 'create', tag, *map(str, sorted(folder.iterdir())), '-R', REPOSITORY,
             '--title', 'Mods ' + tag[1:], '--notes', '\n'.join('- ' + x for x in notes)], check=True)
 

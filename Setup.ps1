@@ -1,66 +1,59 @@
-# Installs Monster Hunter Profiles for this user: tools it needs, GitHub sign-in,
-# the program in %LOCALAPPDATA%\MonsterHunterProfiles, the mods, a desktop shortcut.
+# Installs Monster Hunter Profiles for this Windows user. No account or sign-in.
+# Everything goes in %LOCALAPPDATA%\MonsterHunterProfiles, with its own copy of
+# Python; only the .NET 8 Desktop Runtime, which the mods need, is installed on
+# the PC (Windows asks first), and only when it is missing.
 $ErrorActionPreference = 'Stop'
-$home_ = Join-Path $env:LOCALAPPDATA 'MonsterHunterProfiles'
+$ProgressPreference = 'SilentlyContinue'    # downloads are far slower with the progress bar
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$app = Join-Path $env:LOCALAPPDATA 'MonsterHunterProfiles'
+$python = Join-Path $app 'python'
 
-function Install-Tool([string]$Id, [string]$Name) {
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "winget is missing: install $Name by hand, then run Setup again." }
-    Write-Host "Installing $Name..."
-    winget install --id $Id --exact --source winget --accept-source-agreements --accept-package-agreements | Out-Host
-    # New tools are on the PATH of new windows only: read it again.
-    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+function Get-Checked([string]$Url, [string]$Sha256, [string]$File) {
+    Invoke-WebRequest -Uri $Url -OutFile $File -UseBasicParsing
+    if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -ne $Sha256) { throw "Download damaged: $Url" }
 }
 
-# The real interpreter's folder; the Microsoft Store placeholder answers nothing.
-function Find-Python {
-    foreach ($try in @(@('py', '-3'), @('python'))) {
-        if (-not (Get-Command $try[0] -ErrorAction SilentlyContinue)) { continue }
-        $rest = @($try | Select-Object -Skip 1)
-        $code = "import sys,os; print(os.path.dirname(sys.executable) if sys.version_info >= (3,11) else '')"
-        # A native program's error text must not stop the script here.
-        $ErrorActionPreference = 'Continue'
-        $found = & $try[0] @rest -c $code 2>$null
-        $ErrorActionPreference = 'Stop'
-        if ($found -and (Test-Path -LiteralPath (Join-Path $found 'pythonw.exe'))) { return $found }
-    }
-}
-
+$work = Join-Path $env:TEMP ('mhw-setup-' + [Guid]::NewGuid().ToString('N'))
 try {
-    $python = Find-Python
-    if (-not $python) { Install-Tool 'Python.Python.3.13' 'Python'; $python = Find-Python }
-    if (-not $python) { throw 'Python was installed but not found: close this window and run Setup again.' }
+    if (-not [Environment]::Is64BitOperatingSystem) { throw 'A 64-bit Windows is needed.' }
+    New-Item -ItemType Directory -Force -Path $work, $app | Out-Null
 
     if (-not (Test-Path "$env:ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App\8.*")) {
-        Install-Tool 'Microsoft.DotNet.DesktopRuntime.8' '.NET 8 Desktop Runtime'
+        Write-Host 'Installing the .NET 8 Desktop Runtime (Windows will ask for permission)...'
+        $file = Join-Path $work 'dotnet.exe'
+        Invoke-WebRequest -Uri 'https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe' -OutFile $file -UseBasicParsing
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'The .NET download is not signed by Microsoft.' }
+        $done = Start-Process -FilePath $file -ArgumentList '/install', '/passive', '/norestart' -Wait -PassThru
+        if ($done.ExitCode -notin 0, 1638, 3010) { throw "The .NET runtime was not installed (code $($done.ExitCode))." }
     }
 
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Install-Tool 'GitHub.cli' 'GitHub CLI' }
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'GitHub CLI was installed but not found: close this window and run Setup again.' }
-    $ErrorActionPreference = 'Continue'
-    gh auth status --hostname github.com 2>$null | Out-Null
-    $signedIn = $LASTEXITCODE -eq 0
-    if (-not $signedIn) {
-        Write-Host 'Sign in to GitHub as Gabriel-Darbord: copy the code shown, then press Enter to open the browser.'
-        gh auth login --hostname github.com --git-protocol https --web
-        $signedIn = $LASTEXITCODE -eq 0
+    if (-not (Test-Path -LiteralPath (Join-Path $python 'ooz.pyd'))) {
+        Write-Host 'Getting Python (kept inside the program folder)...'
+        if (Test-Path -LiteralPath $python) { Remove-Item -LiteralPath $python -Recurse -Force }
+        Get-Checked 'https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip' '1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b8004890' (Join-Path $work 'python.zip')
+        Expand-Archive -LiteralPath (Join-Path $work 'python.zip') -DestinationPath $python
+        # This Python looks only where its ._pth file says: add the program folder.
+        Add-Content -LiteralPath (Join-Path $python 'python313._pth') -Value '..' -Encoding ascii
+        # Open-source decompressor (pyooz), to read the game's own archives.
+        Get-Checked 'https://files.pythonhosted.org/packages/cf/5d/767b4cea8a864c558dad4df0ce3282abbc4d462dac415014bccd10605527/pyooz-0.0.8-cp38-abi3-win_amd64.whl' '9c0f22b8bec3277f807215a6256bdc6b77375e4d01067dfb580422c35b1d2d65' (Join-Path $work 'ooz.zip')
+        Expand-Archive -LiteralPath (Join-Path $work 'ooz.zip') -DestinationPath (Join-Path $work 'ooz')
+        Copy-Item -LiteralPath (Join-Path $work 'ooz\ooz.pyd') -Destination $python
     }
-    $ErrorActionPreference = 'Stop'
-    if (-not $signedIn) { throw 'GitHub sign-in did not finish.' }
 
-    New-Item -ItemType Directory -Force -Path $home_ | Out-Null
-    if ((Resolve-Path $PSScriptRoot).Path -ne (Resolve-Path $home_).Path) {
+    if ((Resolve-Path $PSScriptRoot).Path -ne (Resolve-Path $app).Path) {
         # These files may be older than the installed ones: forget the build, so the latest is fetched.
-        Remove-Item -LiteralPath (Join-Path $home_ 'app.json') -ErrorAction SilentlyContinue
-        Copy-Item -Path (Join-Path $PSScriptRoot '*') -Destination $home_ -Recurse -Force
+        Remove-Item -LiteralPath (Join-Path $app 'app.json') -ErrorAction SilentlyContinue
+        Copy-Item -Path (Join-Path $PSScriptRoot '*') -Destination $app -Recurse -Force
     }
-    & (Join-Path $python 'python.exe') (Join-Path $home_ 'updates.py') setup
-    if ($LASTEXITCODE -ne 0) { throw 'The mods could not be set up (see above).' }
+    & (Join-Path $python 'python.exe') (Join-Path $app 'updates.py') setup
+    if ($LASTEXITCODE -ne 0) { throw 'the mods could not be set up (see above).' }
 
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Monster Hunter Profiles.lnk'))
     $link.TargetPath = Join-Path $python 'pythonw.exe'
-    $link.Arguments = '"' + (Join-Path $home_ 'Profiles.py') + '"'
-    $link.WorkingDirectory = $home_
-    $link.IconLocation = Join-Path $home_ 'ui\icon.ico'
+    $link.Arguments = '"' + (Join-Path $app 'Profiles.py') + '"'
+    $link.WorkingDirectory = $app
+    $link.IconLocation = Join-Path $app 'ui\icon.ico'
     $link.Save()
     Write-Host ''
     Write-Host 'Done. Open "Monster Hunter Profiles" on the desktop.' -ForegroundColor Green
@@ -68,4 +61,6 @@ try {
     Write-Host ''
     Write-Host "Setup stopped: $($_.Exception.Message)" -ForegroundColor Red
     exit 1
+} finally {
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }

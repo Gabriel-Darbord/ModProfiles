@@ -1,4 +1,22 @@
-# Personal Monster Hunter mod profiles
+# Monster Hunter: World mod profiles
+
+A window that installs, switches, updates and removes a set of Monster Hunter: World (Steam, Iceborne) mods: MonsterSpawner, BeTheMonster, HunterTools, CampTools and PickupAll, with SharpPluginLoader.
+
+## Install
+
+1. Close the game. Download [MonsterHunterProfiles-Setup.zip](https://github.com/Gabriel-Darbord/ModProfiles/releases/latest/download/MonsterHunterProfiles-Setup.zip) and extract it.
+2. Run `Setup.cmd`. If Windows warns about an unknown publisher: More info, Run anyway.
+3. Open **Monster Hunter Profiles** on the desktop, pick a profile and click Apply profile.
+
+No account is needed. Setup finds the game through Steam and works in `%LOCALAPPDATA%\MonsterHunterProfiles`, with its own copy of Python. The one thing it installs on the PC is Microsoft's .NET 8 Desktop Runtime, if missing. It is safe to run again. The game must be up to date (build 421810).
+
+The save is backed up before any profile with mods is applied. **Updates** show in a bar at the top of the window. The **Play** profile removes every mod. To uninstall: apply Play, close the window, then delete that folder and the desktop shortcut.
+
+These are experimental cheats and tools: use them alone, or with people who agree. Not affiliated with Capcom. No game file is published here: Setup makes the ones MonsterSpawner needs from your own game, and fetches monster icons from [MHW-Randomizer](https://github.com/ElusiveFluffy/MHW-Randomizer). Credits: [SharpPluginLoader](https://github.com/Fexty12573/SharpPluginLoader) (MIT), [PickupAll](https://github.com/LoneWolfYamamoto/PickupAll) by LoneWolfYamamoto (MIT, with one change), [MHWNoChunk](https://github.com/JodoZT/MHWNoChunk) (MIT), [pyooz](https://pypi.org/project/pyooz/).
+
+# How it works
+
+The rest of this file is about the development PC.
 
 This folder is personal tooling for this PC. It is not a mod, repository or dependency of any mod. Registry paths, shared-loader copies, installed-file ownership, save backups and transaction history live here.
 
@@ -29,14 +47,10 @@ Legacy scripts/history were moved from the mod folders into legacy. Those files 
 
 Run python TestManager.py for independent fixture checks (profile editing and the window server included): dependency expansion, a third registered mod/custom profile, conflicts, install/shrink/Play, current-save backup, exact failure rollback, changed/unowned files, game-open refusal, shared-loader retention, path/EXE guards, save-store deduplication, empty-folder pruning and version reporting. Fixtures go to a temporary folder deleted when the checks pass. python Profiles.py --check starts the window server on the real registry read-only (no window) and checks its token and Host guards. These checks never launch the game.
 
-## On another PC
+## Updates and publishing
 
-Download `MonsterHunterProfiles-Setup.zip` from this repository's latest GitHub release, extract it and run `Setup.cmd` with the game closed. It installs what is missing (Python, the .NET 8 Desktop Runtime, the GitHub CLI), asks for the GitHub sign-in (the repository is private), finds the game through Steam, puts this manager in `%LOCALAPPDATA%\MonsterHunterProfiles`, downloads the mods and makes the desktop shortcut. It is safe to run again. Files from the hand-extracted zip of 2026-12-28 are recognised by their exact bytes (`zip-20261228.json`) and become managed.
+`updates.py` fetches releases without any sign-in, only when `registry.json` has a `channel`: Setup writes one, this PC's registry has none, since its mods are staged by their own builds. It checks each file against the release's `index.json`. With the game running an update only downloads; apply the profile afterwards. Files from the hand-extracted zip of 2026-12-28 are recognised by their exact bytes (`zip-20261228.json`) and become managed.
 
-There the window looks for updates when it opens and on Refresh, and offers them in a bar at the top. Update downloads what changed (mods and the manager itself), checks it against the release's `index.json`, and applies the installed profile again when it uses any of it. With the game running it only downloads; apply the profile afterwards. `updates.py` does this through `gh`, and only when `registry.json` has a `channel`: this PC's has none, since the mods are staged by their own builds here.
-
-## Publishing (this PC)
-
-`python Release.py` packs every staged mod and this manager and lists what changed since the last release; `--publish` makes the GitHub release that the other PCs then offer. A mod that changed without a new version number is refused. DevGuide is left out, and trace folders become `C:\ProgramData\MHW-Mods`. This repository must stay private: the zips hold data derived from the game.
+`python Release.py` packs every staged mod and this manager and lists what changed since the last release; `--publish` makes the GitHub release that other PCs then offer. A mod that changed without a new version number is refused, and so is a game file without a recipe. `python MakeRecipe.py` rewrites `recipe.json`, needed when the game or MonsterSpawner's templates change. DevGuide is left out, and trace folders become `C:\ProgramData\MHW-Mods`.
 
 `python TestUpdates.py` checks setup and updates with fixtures.
