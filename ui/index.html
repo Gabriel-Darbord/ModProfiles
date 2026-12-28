@@ -13,7 +13,12 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
     font: 14px/1.4 "Segoe UI", system-ui, sans-serif; user-select: none; }
-  body { display: grid; grid-template-rows: auto 1fr auto; }
+  body { display: grid; grid-template-rows: auto auto 1fr auto; }
+  header { grid-row: 1; } #updates { grid-row: 2; } main { grid-row: 3; } footer { grid-row: 4; }
+  #updates { display: none; align-items: center; gap: 14px; padding: 10px 18px; background: var(--accent-dark); border-bottom: 1px solid var(--line); }
+  #updates.open { display: flex; }
+  #updates .text { flex: 1; }
+  #updates .problem { color: var(--dim); }
   button { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line);
     border-radius: 6px; padding: 6px 12px; cursor: pointer; }
   button:hover:not(:disabled) { border-color: var(--accent); }
@@ -84,6 +89,7 @@
   <button id="refresh" title="Re-check the installed files">Refresh</button>
   <button id="launch">Launch game</button>
 </header>
+<div id="updates"><div class="text" id="updates-text"></div><button id="update" class="primary">Update</button></div>
 <main>
   <aside>
     <div class="heading">Profiles</div>
@@ -119,6 +125,7 @@
 const TOKEN = '__TOKEN__';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let updates = null, updatesProblem = '';
 let data = null, selected = null, draft = null, busy = false;
 
 async function api(path, body = {}) {
@@ -186,8 +193,14 @@ function render() {
     ? `<span class="dot bad"></span>${state.integrityIssues.length} changed or missing files`
     : `<span class="dot"></span>${state.filesTracked} files verified`;
 
+  const news = updates ? [...updates.mods.map(m => m.from ? `${m.package} ${m.from} → ${m.to}` : `${m.package} ${m.to} (new)`),
+    ...(updates.app ? ['this profile manager'] : [])] : [];
+  $('updates').classList.toggle('open', !!news.length || !!updatesProblem);
+  $('updates-text').innerHTML = news.length ? `<b>Update available:</b> ${esc(news.join(', '))}` : `<span class="problem">${esc(updatesProblem)}</span>`;
+  $('update').style.display = news.length ? '' : 'none';
+
   const d = dirty();
-  for (const id of ['refresh', 'launch', 'new', 'duplicate', 'rename', 'delete', 'save', 'revert', 'apply']) $(id).disabled = busy;
+  for (const id of ['update', 'refresh', 'launch', 'new', 'duplicate', 'rename', 'delete', 'save', 'revert', 'apply']) $(id).disabled = busy;
   if (!busy) {
     $('save').disabled = $('revert').disabled = !d;
     $('rename').disabled = $('delete').disabled = play;
@@ -274,7 +287,24 @@ $('apply').onclick = async () => {
   if (d && !await ask('Save and apply?', `Save your changes to ${name}, then install it?`)) return;
   run(`Applying ${name}… (the save is backed up first)`, async () => { if (d) await saveDraft(); return api('apply', { name }); }, `${name} applied.`);
 };
-$('refresh').onclick = () => run('Checking files…', () => api('overview'), 'Files checked.');
+async function checkUpdates() {
+  try { const found = await api('updates'); updates = found.enabled ? found : null; updatesProblem = ''; }
+  catch (error) { updates = null; updatesProblem = 'Could not check for updates: ' + error.message; }
+  render();
+}
+$('update').onclick = async () => {
+  if (!await leaveIfDirty()) return;
+  let done = '';
+  await run('Downloading and installing updates…', async () => {
+    const result = await api('update'), u = result.update;
+    updates = null; draft = null;
+    done = u.waiting ? `Downloaded. Close the game, then apply ${u.waiting} again.` : u.applied ? `Updated, and ${u.applied} applied.` : 'Updated.';
+    if (u.app) done += ' Close and reopen this window to use its new version.';
+    return result;
+  });
+  if (done) say(done);
+};
+$('refresh').onclick = () => { run('Checking files…', () => api('overview'), 'Files checked.'); checkUpdates(); };
 $('launch').onclick = async () => {
   if (data.state.profile !== selected && !await ask('Launch anyway?', `${data.state.profile} is installed, not ${selected}.`)) return;
   run('Launching through Steam…', () => api('launch'), 'Launching through Steam…');
@@ -284,6 +314,7 @@ setInterval(() => api('heartbeat').catch(() => {}), 5000);
 api('heartbeat').catch(() => {});
 document.addEventListener('visibilitychange', () => { if (!document.hidden) api('heartbeat').catch(() => {}); });
 run('Loading…', () => api('overview'));
+checkUpdates();
 </script>
 </body>
 </html>

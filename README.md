@@ -29,14 +29,14 @@ Legacy scripts/history were moved from the mod folders into legacy. Those files 
 
 Run python TestManager.py for independent fixture checks (profile editing and the window server included): dependency expansion, a third registered mod/custom profile, conflicts, install/shrink/Play, current-save backup, exact failure rollback, changed/unowned files, game-open refusal, shared-loader retention, path/EXE guards, save-store deduplication, empty-folder pruning and version reporting. Fixtures go to a temporary folder deleted when the checks pass. python Profiles.py --check starts the window server on the real registry read-only (no window) and checks its token and Host guards. These checks never launch the game.
 
-## Install the mods on another PC
+## On another PC
 
-`python Release.py` zips a profile's staged files, loader included (`--without DevGuide` leaves out the dev checklist), with this PC's trace folders replaced by `C:\ProgramData\MHW-Mods`. The zip goes on this repository's GitHub releases. The repositories are private and must stay so: the zip and some sources hold data derived from the game.
+Download `MonsterHunterProfiles-Setup.zip` from this repository's latest GitHub release, extract it and run `Setup.cmd` with the game closed. It installs what is missing (Python, the .NET 8 Desktop Runtime, the GitHub CLI), asks for the GitHub sign-in (the repository is private), finds the game through Steam, puts this manager in `%LOCALAPPDATA%\MonsterHunterProfiles`, downloads the mods and makes the desktop shortcut. It is safe to run again. Files from the hand-extracted zip of 2026-12-28 are recognised by their exact bytes (`zip-20261228.json`) and become managed.
 
-On the other PC, with the game (same build, 421810) closed:
+There the window looks for updates when it opens and on Refresh, and offers them in a bar at the top. Update downloads what changed (mods and the manager itself), checks it against the release's `index.json`, and applies the installed profile again when it uses any of it. With the game running it only downloads; apply the profile afterwards. `updates.py` does this through `gh`, and only when `registry.json` has a `channel`: this PC's has none, since the mods are staged by their own builds here.
 
-1. Install the .NET 8 Desktop Runtime (x64): `winget install Microsoft.DotNet.DesktopRuntime.8`.
-2. Back up the save: copy `Steam\userdata\<number>\582010`.
-3. Extract the zip into the game folder, next to `MonsterHunterWorld.exe`, so that `winmm.dll` is beside it.
+## Publishing (this PC)
 
-To switch every mod off, rename or delete `winmm.dll`; to remove one, delete its folder in `nativePC\plugins\CSharp`.
+`python Release.py` packs every staged mod and this manager and lists what changed since the last release; `--publish` makes the GitHub release that the other PCs then offer. A mod that changed without a new version number is refused. DevGuide is left out, and trace folders become `C:\ProgramData\MHW-Mods`. This repository must stay private: the zips hold data derived from the game.
+
+`python TestUpdates.py` checks setup and updates with fixtures.

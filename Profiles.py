@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from manager import Manager, load, locked
+from updates import Updates
 
 HOME = Path(__file__).resolve().parent
 PAGE = HOME / 'ui' / 'index.html'
@@ -30,6 +31,7 @@ EDGE = [Path(os.environ.get(v, '')) / 'Microsoft/Edge/Application/msedge.exe' fo
 class App:
     def __init__(self, manager):
         self.manager = manager
+        self.updates = Updates(manager)
         self.token = secrets.token_urlsafe(24)
         self.operation = threading.Lock()
         self.last_seen = time.monotonic()
@@ -42,6 +44,8 @@ class App:
     def call(self, path, body):
         if path == '/api/heartbeat':
             self.last_seen = time.monotonic(); self.seen = True; return {}
+        if path == '/api/updates':   # reads GitHub only, so it need not hold up other operations
+            return self.updates.check()
         if not self.operation.acquire(blocking=False):
             raise RuntimeError('Another operation is still running')
         try:
@@ -56,6 +60,10 @@ class App:
             if path == '/api/apply':
                 self.manager.switch(body.get('name'))
                 return self.overview()
+            if path == '/api/update':
+                self.manager.registry = load(self.manager.registry_path)
+                result = self.updates.update()
+                return dict(self.overview(), update=result)
             if path == '/api/launch':
                 state = self.manager.status()
                 if state['gameRunning']:
