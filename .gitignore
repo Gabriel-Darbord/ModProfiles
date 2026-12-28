@@ -7,3 +7,5 @@ vendor/
 tests/
 __pycache__/
 *.pyc
+# Zips made by Release.py (attached to GitHub releases)
+releases/

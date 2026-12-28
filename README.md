@@ -28,3 +28,15 @@ data/state.json is the authoritative installed inventory, including the versions
 Legacy scripts/history were moved from the mod folders into legacy. Those files are archival, not executable entry points. legacy/relocations.json maps their old paths; historical JSON may retain original path strings. The current engine does not depend on legacy code or mod-owned installation state. The migrated inventory was verified against the installed hashes before switching with this manager.
 
 Run python TestManager.py for independent fixture checks (profile editing and the window server included): dependency expansion, a third registered mod/custom profile, conflicts, install/shrink/Play, current-save backup, exact failure rollback, changed/unowned files, game-open refusal, shared-loader retention, path/EXE guards, save-store deduplication, empty-folder pruning and version reporting. Fixtures go to a temporary folder deleted when the checks pass. python Profiles.py --check starts the window server on the real registry read-only (no window) and checks its token and Host guards. These checks never launch the game.
+
+## Install the mods on another PC
+
+`python Release.py` zips a profile's staged files, loader included (`--without DevGuide` leaves out the dev checklist), with this PC's trace folders replaced by `C:\ProgramData\MHW-Mods`. The zip goes on this repository's GitHub releases. The repositories are private and must stay so: the zip and some sources hold data derived from the game.
+
+On the other PC, with the game (same build, 421810) closed:
+
+1. Install the .NET 8 Desktop Runtime (x64): `winget install Microsoft.DotNet.DesktopRuntime.8`.
+2. Back up the save: copy `Steam\userdata\<number>\582010`.
+3. Extract the zip into the game folder, next to `MonsterHunterWorld.exe`, so that `winmm.dll` is beside it.
+
+To switch every mod off, rename or delete `winmm.dll`; to remove one, delete its folder in `nativePC\plugins\CSharp`.
