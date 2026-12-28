@@ -86,7 +86,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
-    tag = time.strftime('v%Y.%m.%d-%H%M')
+    tag = time.strftime('v%Y.%m.%d-%H%M%S')
     folder = HOME / 'releases' / tag
     folder.mkdir(parents=True)
     index = build(Manager(), folder, tag)
