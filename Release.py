@@ -11,6 +11,7 @@ make them. A game file without a recipe stops the release.
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import time
 import zipfile
@@ -38,6 +39,12 @@ def content(record):
         data = json.dumps(settings, indent=2).encode()
         if b'Users' in data:
             raise ValueError('Path of this PC left in ' + record['relative'])
+    if record['relative'].endswith('.dll'):
+        # The compiler writes the full path of the .pdb: keep its name, padded to the same length.
+        data = re.sub(re.escape(str(Path.home()).encode()) + rb'\\[^\0]*\\([^\\\0]+\.pdb)(?=\0)',
+            lambda m: m[1].ljust(len(m[0]), b'\0'), data)
+    if str(Path.home()).encode() in data:
+        raise ValueError('Path of this PC left in ' + record['relative'])
     return data
 
 

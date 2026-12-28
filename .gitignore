@@ -9,3 +9,6 @@ __pycache__/
 *.pyc
 # Zips made by Release.py (attached to GitHub releases)
 releases/
+# This PC's folders; the manager needs registry.json on disk
+registry.json
+verification.json
