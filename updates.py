@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -45,11 +46,14 @@ class GitHub:
         if not url.startswith('https://'):
             raise ValueError('Refused address: ' + url)
         for attempt in (1, 2, 3):
+            if attempt > 1:
+                time.sleep(3)
             try:
                 with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'mod-profiles'}), timeout=60) as reply:
                     return reply.read()
             except urllib.error.HTTPError as error:
-                if error.code < 500 or attempt == 3:
+                # A file just published answers 404 for a moment, so that is tried again too.
+                if attempt == 3 or error.code < 500 and error.code != 404:
                     raise RuntimeError(f'Download failed ({error.code}): {url}') from error
             except OSError as error:
                 if attempt == 3:
