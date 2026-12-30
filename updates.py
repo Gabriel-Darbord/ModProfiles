@@ -14,7 +14,6 @@ Archive block layout and keys: JodoZT/MHWNoChunk (MIT, third-party-MHWNoChunk.tx
 import hashlib
 import io
 import json
-import os
 import re
 import shutil
 import sys
@@ -25,7 +24,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from manager import HOME, Manager, digest, load, locked, relative, save
+from manager import HOME, Manager, digest, load, locked, relative, replace, save
 
 REPOSITORY = 'Gabriel-Darbord/ModProfiles'
 SCHEMA = 1
@@ -198,10 +197,12 @@ class Updates:
                 fresh = self.home / 'data' / 'app-update'
                 shutil.rmtree(fresh, ignore_errors=True)
                 self.download(tag, index['app'], fresh)
-                for name in index['app']['files']:
+                for name, hash_ in index['app']['files'].items():
                     target = self.home / name
+                    if target.is_file() and digest(target) == hash_:
+                        continue    # Setup has just copied it: leave it alone
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(fresh / name, target)
+                    replace(fresh / name, target)
                 shutil.rmtree(fresh, ignore_errors=True)
                 save(self.home / 'app.json', {'build': index['app']['build'], 'release': tag})
         return {'release': tag, 'mods': changes, 'app': app}

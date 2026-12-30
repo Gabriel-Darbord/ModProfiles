@@ -4,10 +4,11 @@ import io
 import json
 import shutil
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
 
-from manager import digest, load, save
+from manager import digest, load, replace, save
 from updates import Updates, build_id, setup
 
 ROOT = Path(tempfile.mkdtemp(prefix='mhw-updates-test-'))
@@ -120,6 +121,20 @@ refuses(updates.update, 'Invalid relative'); assert not list(ROOT.rglob('evil.dl
 index = json.loads(source.assets['index.json']); index['schema'] = 2
 source.assets['index.json'] = json.dumps(index).encode(); refuses(updates.check, 'too old')
 
+# A program file held open (antivirus) or read-only: left alone when it is already
+# right, waited for when it is not, and a clear message when it stays blocked.
+source.publish({MOD: b'mod 3'}, '3', b'app 3')
+program = home / 'manager.py'; program.write_bytes(b'app 3')
+with program.open('rb'): updates.update()
+assert load(home / 'app.json')['build'] == json.loads(source.assets['index.json'])['app']['build']
+source.publish({MOD: b'mod 3'}, '3', b'app 4')
+held = program.open('rb'); threading.Timer(1, held.close).start()
+updates.update(); assert held.closed and program.read_bytes() == b'app 4'
+source.publish({MOD: b'mod 3'}, '3', b'app 5'); program.chmod(0o444)
+updates.update(); assert program.read_bytes() == b'app 5'
+write(ROOT / 'new', b'new')
+with program.open('rb'): refuses(lambda: replace(ROOT / 'new', program, 0.5), 'blocking this file')
+
 # Setup again keeps the registry; Play removes the adopted files; no channel, no updates.
 source.publish({MOD: b'mod 5'}, '5'); manager = setup(home, source, lambda: 1 / 0)
 manager.process_check = lambda p: False
@@ -127,4 +142,4 @@ manager.switch('Play'); assert not (game / MOD).exists() and not (game / 'winmm.
 registry = load(home / 'registry.json'); del registry['channel']; manager.registry = registry
 assert Updates(manager, source, home).check() == {'enabled': False}
 shutil.rmtree(ROOT)
-print('Update checks passed: setup, adoption of the hand-extracted zip, check, update, game running, files made from the game, damaged downloads, rerun, no channel.')
+print('Update checks passed: setup, adoption of the hand-extracted zip, check, update, game running, files made from the game, damaged downloads, blocked files, rerun, no channel.')

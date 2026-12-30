@@ -10,6 +10,7 @@ import json
 from pathlib import Path, PurePosixPath
 import os
 import shutil
+import stat
 import uuid
 
 HOME = Path(__file__).resolve().parent
@@ -17,12 +18,29 @@ HOME = Path(__file__).resolve().parent
 def load(path):
     return json.loads(Path(path).read_text(encoding='utf-8-sig'))
 
+def replace(source, target, patience=15):
+    """Move source over target. Windows refuses while another program holds either
+    one open (an antivirus reads each new file) or when target is read-only."""
+    source, target = Path(source), Path(target)
+    end = time.monotonic() + patience
+    while True:
+        try:
+            return source.replace(target)
+        except PermissionError as error:
+            if time.monotonic() > end:
+                raise RuntimeError(f'Another program, often the antivirus, is blocking this file: {target}. '
+                    'Close Monster Hunter Profiles if it is open, wait a minute and try again') from error
+            if target.is_file() and not target.stat().st_mode & stat.S_IWRITE:
+                target.chmod(stat.S_IWRITE)
+            else:
+                time.sleep(0.2)
+
 def save(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     temporary.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
-    temporary.replace(path)
+    replace(temporary, path)
 
 def digest(path):
     with Path(path).open('rb') as stream:
@@ -174,7 +192,7 @@ class Manager:
         if stored.exists() and digest(stored) == stored.name:
             temporary.unlink()
         else:
-            temporary.replace(stored)
+            replace(temporary, stored)
         return stored
 
     def dedupe_saves(self):
@@ -503,7 +521,7 @@ class Manager:
                         if self.state_path.exists(): self.state_path.unlink()
                     else:
                         temporary=self.state_path.with_suffix('.restore.tmp')
-                        temporary.write_bytes(before_state); temporary.replace(self.state_path)
+                        temporary.write_bytes(before_state); replace(temporary, self.state_path)
                 journal.update(state='failed',error=str(error),recoveryErrors=failures); save(journal_path,journal)
                 raise RuntimeError(f'Profile failed: {error}; recovery: {failures or "restored before-images"}; {journal_path}') from error
             return self.status()
