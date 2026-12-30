@@ -26,7 +26,7 @@ from pathlib import Path
 
 from manager import HOME, Manager, digest, load, locked, relative, replace, save
 
-REPOSITORY = 'Gabriel-Darbord/ModProfiles'
+REPOSITORY = 'Gabriel-Darbord/MonsterHunterWorld-ModProfiles'
 SCHEMA = 1
 
 

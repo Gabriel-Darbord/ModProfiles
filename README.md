@@ -4,7 +4,7 @@ A window that installs, switches, updates and removes a set of Monster Hunter: W
 
 ## Install
 
-1. Close the game. Download [MonsterHunterProfiles-Setup.zip](https://github.com/Gabriel-Darbord/ModProfiles/releases/latest/download/MonsterHunterProfiles-Setup.zip) and extract it.
+1. Close the game. Download [MonsterHunterProfiles-Setup.zip](https://github.com/Gabriel-Darbord/MonsterHunterWorld-ModProfiles/releases/latest/download/MonsterHunterProfiles-Setup.zip) and extract it.
 2. Run `Setup.cmd`. If Windows warns about an unknown publisher: More info, Run anyway.
 3. Open **Monster Hunter Profiles** on the desktop, pick a profile and click Apply profile.
 
