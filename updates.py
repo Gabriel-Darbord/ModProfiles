@@ -28,6 +28,10 @@ from manager import HOME, Manager, digest, load, locked, relative, replace, save
 
 REPOSITORY = 'Gabriel-Darbord/MonsterHunterWorld-ModProfiles'
 SCHEMA = 1
+STARTER = 'My mods'     # the one profile a new copy begins with, empty
+# Until 2026-12-30 every copy began with the development PC's own profiles.
+OLD_STARTERS = {'Play': [], 'MonsterSpawner': ['MonsterSpawner', 'HunterTools'], 'BeTheMonster': ['BeTheMonster', 'HunterTools'],
+    'Everything': ['MonsterSpawner', 'BeTheMonster', 'HunterTools', 'PickupAll', 'CampTools']}
 
 
 def build_id(files):
@@ -190,7 +194,7 @@ class Updates:
                     'dependsOn': package['dependsOn'], 'allowedPrefixes': package['allowedPrefixes']}
             registry['exeSha256'] = index['exeSha256']
             if registry.get('profiles') is None:   # first setup
-                registry['profiles'] = index['profiles']
+                registry['profiles'] = {STARTER: []}
             if json.dumps(registry) != before:
                 self.manager.write_registry(registry)
             if app:
@@ -223,6 +227,24 @@ class Updates:
         return result
 
 
+def drop_starter_groups(manager):
+    """Once, on copies made by Setup: remove the old ready-made profiles that were
+    neither changed nor installed. The registry is backed up first."""
+    registry = load(manager.registry_path)
+    if not registry.get('channel') or registry.get('profiles') is None or registry.get('ownProfiles'):
+        return
+    with locked(manager.root / 'switch.lock'):
+        state = manager.read_state()
+        installed = state['profile'] if state['packages'] else None
+        registry['profiles'] = {name: mods for name, mods in registry['profiles'].items()
+            if name == installed or OLD_STARTERS.get(name) != mods} or {STARTER: []}
+        registry['ownProfiles'] = True
+        manager.write_registry(registry)
+        if state['profile'] not in registry['profiles'] and manager.state_path.exists():
+            state['profile'] = None
+            save(manager.state_path, state)
+
+
 def adopt(manager, bundle):
     """Take over the files of the hand-extracted zip of 2026-12-28, so that a
     switch may replace and remove them. Only files with exactly the zip's bytes."""
@@ -239,7 +261,12 @@ def adopt(manager, bundle):
             whole.append(name)
     if not records:
         return None
-    save(manager.state_path, {'schema': 1, 'gameRoot': str(manager.game), 'profile': 'Everything', 'packages': whole,
+    registry = load(manager.registry_path)
+    dependencies = {d for p in registry['packages'].values() for d in p.get('dependsOn', [])}
+    name = STARTER if not registry['profiles'].get(STARTER) else 'Extracted by hand'
+    registry['profiles'][name] = [x for x in whole if x not in dependencies]
+    manager.write_registry(registry)
+    save(manager.state_path, {'schema': 1, 'gameRoot': str(manager.game), 'profile': name, 'packages': whole,
         'versions': {name: bundle['packages'][name]['version'] for name in whole}, 'records': records})
     return {'files': len(records), 'mods': whole, 'changed': changed}
 
@@ -284,11 +311,12 @@ def setup(home=HOME, source=None, places=find_game):
     result = updates.install()
     for change in result['mods']:
         print(f"  {change['package']} {change['to']}")
+    drop_starter_groups(manager)
     adopted = adopt(manager, load(home / 'zip-20261228.json'))
     if adopted:
         print(f"Recognised the mods you extracted by hand: {', '.join(adopted['mods'])} ({adopted['files']} files).")
         if adopted['changed']:
-            print('These differ from the zip and must be deleted by hand before applying a profile:')
+            print('These differ from the zip; the window will ask before replacing them:')
             print('  ' + '\n  '.join(adopted['changed'][:20]))
     return manager
 

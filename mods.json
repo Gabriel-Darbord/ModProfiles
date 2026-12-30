@@ -1,0 +1,26 @@
+{
+  "MonsterSpawner": {
+    "title": "Monster Spawner",
+    "description": "Spawn any monster in the area where you are."
+  },
+  "BeTheMonster": {
+    "title": "Be The Monster",
+    "description": "Take control of a monster: move, fly and attack as it."
+  },
+  "HunterTools": {
+    "title": "Hunter Tools",
+    "description": "Cheats for your hunter and the monsters: no damage, flight, free camera, teleport, speed."
+  },
+  "CampTools": {
+    "title": "Camp Tools",
+    "description": "Faster menus and conversations between quests, and Poogie stays still."
+  },
+  "PickupAll": {
+    "title": "Pickup All",
+    "description": "Picks up drops, tracks and gathering points as you walk by. By LoneWolfYamamoto."
+  },
+  "DevGuide": {
+    "title": "Dev Guide",
+    "description": "Shows test steps in the game, for developing these mods."
+  }
+}

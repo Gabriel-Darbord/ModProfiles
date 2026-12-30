@@ -1,6 +1,6 @@
-"""Personal profile window: a local page shown as an Edge app window.
+"""Profile window: a local page shown as an Edge app window.
 
-Imports only the adjacent personal manager. The server listens on 127.0.0.1
+The server listens on 127.0.0.1
 only, answers only requests carrying this run's random token (in a header, so
 other web pages cannot send it) with the expected Host header, and runs one
 manager operation at a time. It stops when the window closes, after any
@@ -18,8 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-from manager import Manager, load, locked
-from updates import Updates
+from manager import Conflict, Manager, load, locked
+from updates import Updates, drop_starter_groups
 
 HOME = Path(__file__).resolve().parent
 PAGE = HOME / 'ui' / 'index.html'
@@ -58,7 +58,12 @@ class App:
                 self.manager.delete_profile(body.get('name'))
                 return self.overview()
             if path == '/api/apply':
-                self.manager.switch(body.get('name'))
+                if not body.get('name'):
+                    raise ValueError('No profile was chosen')
+                self.manager.switch(body['name'], body.get('replace') is True)
+                return self.overview()
+            if path == '/api/off':
+                self.manager.switch(None, body.get('replace') is True)
                 return self.overview()
             if path == '/api/update':
                 self.manager.registry = load(self.manager.registry_path)
@@ -112,6 +117,8 @@ def make_server(app, port=0):
                 self.send(200, app.call(urlparse(self.path).path, body))
             except KeyError as error:
                 self.send(404, {'error': 'unknown request ' + str(error)})
+            except Conflict as error:
+                self.send(409, {'error': str(error), 'files': error.files})
             except (ValueError, RuntimeError, OSError, TypeError) as error:
                 self.send(400, {'error': str(error)})
 
@@ -162,7 +169,9 @@ def main():
         except (OSError, ValueError, KeyError): message('The profile window is already starting.')
         return
     try:
-        app = App(Manager())
+        manager = Manager()
+        drop_starter_groups(manager)
+        app = App(manager)
         server = make_server(app)
         url = f'http://127.0.0.1:{server.server_port}/?t={app.token}'
         (data / 'profiles-window.json').write_text(json.dumps({'url': url}), encoding='utf-8')
@@ -208,7 +217,7 @@ def check():
     assert request('POST', '/api/overview', {'X-Token': 'wrong'})[0] == 403
     status, data = request('POST', '/api/overview', {'X-Token': app.token, 'Content-Type': 'application/json'}, b'{}')
     overview = json.loads(data)
-    assert status == 200 and any(p['name'] == 'Play' for p in overview['profiles']) and overview['mods']
+    assert status == 200 and overview['profiles'] and overview['mods']
     server.shutdown()
     print('Profile window server verified: token, Host guard, page and overview (read-only).')
 

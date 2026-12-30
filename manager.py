@@ -1,4 +1,4 @@
-"""Personal, registry-driven MHW file profiles. No imports from mod repositories."""
+"""Monster Hunter: World mod profiles: which files each installs, and the switch between them."""
 import argparse
 import ctypes
 import re
@@ -14,6 +14,12 @@ import stat
 import uuid
 
 HOME = Path(__file__).resolve().parent
+
+class Conflict(ValueError):
+    """Files in the game folder that a switch would replace but did not put there."""
+    def __init__(self, files):
+        self.files = files
+        super().__init__('These files were changed, or come from another mod: ' + ', '.join(files[:5]) + (f' and {len(files) - 5} more' if len(files) > 5 else ''))
 
 def load(path):
     return json.loads(Path(path).read_text(encoding='utf-8-sig'))
@@ -147,7 +153,7 @@ class Manager:
         return target
 
     def read_state(self):
-        result = load(self.state_path) if self.state_path.exists() else {'schema':1, 'gameRoot':str(self.game), 'profile':'Play', 'packages':[], 'records':[]}
+        result = load(self.state_path) if self.state_path.exists() else {'schema':1, 'gameRoot':str(self.game), 'profile':None, 'packages':[], 'records':[]}
         if result.get('schema') != 1 or Path(result['gameRoot']).resolve() != self.game:
             raise ValueError('Profile inventory belongs to another game/schema')
         seen = set()
@@ -234,6 +240,8 @@ class Manager:
                 parent = parent.parent
 
     def desired(self, profile):
+        if profile is None:     # mods off
+            return None, [], {}
         profile = self.registry.get('aliases', {}).get(profile, profile)
         if profile not in self.registry['profiles']:
             raise ValueError('Unknown profile: ' + profile)
@@ -294,10 +302,11 @@ class Manager:
     # Profiles are lists of package IDs in registry.json. Edits are checked
     # (names, known packages, no conflicting files), the previous registry is
     # copied to data/config-backups first, and the file is replaced
-    # atomically under the same lock as a switch. Play stays the empty profile.
+    # atomically under the same lock as a switch. No profile is special: one
+    # without mods is allowed, and switch(None) turns all mods off.
 
-    RESERVED = ('status', 'list', 'dedupesaves')
-    NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _.()+-]{0,39}$')
+    RESERVED = ('status', 'list', 'dedupesaves', 'off')
+    NAME = re.compile(r"^\w[\w _.,!&'()+-]{0,39}$")
 
     def dependencies(self):
         """Packages that are only there because others need them (the loader)."""
@@ -308,13 +317,18 @@ class Manager:
     def mods(self):
         """Packages a profile can tick, with their staged versions and dependencies."""
         hidden = set(self.dependencies())
-        return [dict(self.package_info(name), package=name, dependsOn=definition.get('dependsOn', []))
+        try:
+            texts = load(HOME / 'mods.json')
+        except (OSError, ValueError):
+            texts = {}
+        return [dict(self.package_info(name), package=name, title=texts.get(name, {}).get('title', name),
+                description=texts.get(name, {}).get('description', ''), dependsOn=definition.get('dependsOn', []))
             for name, definition in self.registry['packages'].items() if name not in hidden]
 
     def check_name(self, name, keep=None):
         name = (name or '').strip()
         if not self.NAME.match(name):
-            raise ValueError('Profile names use letters, digits, spaces and _ . ( ) + -, up to 40 characters')
+            raise ValueError("Profile names use letters, digits, spaces and _ . , ! & ' ( ) + -, up to 40 characters")
         if name.lower() in self.RESERVED:
             raise ValueError(f'"{name}" is a command name')
         taken = {x.lower() for x in self.registry['profiles']} | {x.lower() for x in self.registry.get('aliases', {})}
@@ -337,8 +351,6 @@ class Manager:
             hidden = set(self.dependencies())
             if any(p in hidden for p in selection):
                 raise ValueError('Dependencies are added automatically; tick only mods')
-            if 'Play' in (name, original) and (selection or name != original):
-                raise ValueError('Play is the unmodded game: it cannot be renamed or given mods')
             self.resolve(selection)  # unknown packages, cycles, conflicting files
             installed = self.read_state()['profile']
             if original is None:
@@ -359,10 +371,14 @@ class Manager:
             self.registry = registry
             if name not in registry['profiles']:
                 raise ValueError('Unknown profile: ' + name)
-            if name == 'Play':
-                raise ValueError('Play is the unmodded game and cannot be deleted')
-            if self.read_state()['profile'] == name:
-                raise ValueError(f'{name} is installed: apply another profile first')
+            if len(registry['profiles']) == 1:
+                raise ValueError('This is the only profile: rename it, or create another first')
+            state = self.read_state()
+            if state['profile'] == name:
+                if state['packages']:
+                    raise ValueError(f'{name} is installed: apply another profile or turn mods off first')
+                if self.state_path.exists():
+                    state['profile'] = None; save(self.state_path, state)
             del registry['profiles'][name]
             registry['aliases'] = {k: v for k, v in registry.get('aliases', {}).items() if v != name}
             self.write_registry(registry)
@@ -405,27 +421,63 @@ class Manager:
             'filesTracked':len(state['records']), 'ownedFiles':sum(bool(x['owned']) for x in state['records']),
             'integrityIssues':integrity, 'session':state.get('session')}
 
-    def switch(self, profile):
+    def recover(self, journal_path, journal):
+        """Put the game folder back as it was before a switch that was cut short
+        (power cut, crash). Anything else found in the way is kept in the session."""
+        session = journal_path.parent
+        for operation in journal['operations']:
+            if not (operation['remove'] or operation['create']):
+                continue
+            name = operation['relative']
+            target = self.destination(name)
+            before = operation['oldHash'] if operation['remove'] else None
+            found = digest(target) if target.exists() else None
+            if found == before:
+                continue
+            self.closed()
+            if found:
+                aside = session / 'interrupted' / uuid.uuid4().hex / name
+                self.copy(target, aside)
+                target.unlink()
+            if before:
+                self.copy(session / 'before' / name, target)
+        previous = session / 'state.before.json'
+        if previous.exists():
+            save(self.state_path, load(previous))
+        else:
+            self.state_path.unlink(missing_ok=True)
+        journal.update(state='recovered', recoveryErrors=[]); save(journal_path, journal)
+        self.prune_empty([x['relative'] for x in journal['operations'] if x['create']])
+
+    def switch(self, profile, replace_files=False):
+        """Install a profile, or with None turn all mods off. Files this tool did not
+        put there, or that changed since, stop it with Conflict; replace_files takes
+        their place, keeping a copy of each in the session's before folder."""
         self.closed()
-        if digest(self.game / 'MonsterHunterWorld.exe') != self.registry['exeSha256'].lower():
-            raise ValueError('Game executable differs from the reviewed build')
+        # Removing mods must work whatever the game version is.
+        adds = self.desired(profile)[1]
+        if adds and digest(self.game / 'MonsterHunterWorld.exe') != self.registry['exeSha256'].lower():
+            raise ValueError('This game version is not the one these mods were made for, so nothing was changed')
         with locked(self.root / 'switch.lock'):
             for path in (self.root / 'sessions').glob('*/journal.json'):
                 previous = load(path)
                 if previous['state'] in ('prepared','switching') or previous.get('recoveryErrors'):
-                    raise ValueError('Unfinished profile transaction requires review: ' + str(path))
+                    self.recover(path, previous)
             old = self.read_state()
             profile, packages, desired = self.desired(profile)
             current = {x['relative'].lower():x for x in old['records']}
-            for record in current.values():
+            conflicts = {}
+            for key, record in current.items():
                 target = self.destination(record['relative'])
                 if target.exists() and digest(target) != record['hash']:
-                    raise ValueError('Changed managed file preserved: ' + record['relative'])
+                    conflicts[key] = record['relative']
             for key, record in desired.items():
                 target = self.destination(record['relative'])
                 if target.exists() and (key not in current or not current[key]['owned']):
                     if not record['shared'] or digest(target) != record['hash']:
-                        raise ValueError('Unowned destination preserved: ' + record['relative'])
+                        conflicts[key] = record['relative']
+            if conflicts and not replace_files:
+                raise Conflict(sorted(conflicts.values()))
             plugins = self.game / 'nativePC/plugins'
             other_dlls = any(p.relative_to(self.game).as_posix().lower() not in current for p in plugins.rglob('*.dll')) if plugins.exists() else False
             operations = []
@@ -434,11 +486,14 @@ class Manager:
                 name = (want or previous)['relative']
                 target = self.destination(name)
                 exists = target.exists()
-                retain = bool(previous and previous['shared'] and other_dlls and not want)
-                remove = bool(exists and previous and previous['owned'] and not retain and (not want or previous['hash'] != want['hash']))
+                actual = digest(target) if exists else None
+                leave = bool(previous and previous['shared'] and other_dlls and not want)
+                retain = leave and key not in conflicts
+                ours = key in conflicts or bool(previous and previous['owned'])
+                remove = bool(exists and ours and not leave and (not want or actual != want['hash']))
                 create = bool(want and (not exists or remove))
                 operations.append({'relative':name,'remove':remove,'create':create,'retain':retain,
-                    'existed':exists, 'oldHash':digest(target) if exists else None, 'newHash':want['hash'] if want else None})
+                    'existed':exists, 'oldHash':actual, 'newHash':want['hash'] if want else None})
             session = self.root / 'sessions' / uuid.uuid4().hex
             session.mkdir(parents=True)
             saves = []
@@ -452,7 +507,7 @@ class Manager:
                             target = self.backup_save(source)
                             saves.append({'source':str(source),'backup':str(target),'hash':target.name})
                 if not any(Path(x['source']).name == 'SAVEDATA1000' for x in saves):
-                    raise ValueError('SAVEDATA1000 backup required before enabling mods')
+                    raise ValueError('No Monster Hunter: World save was found to back up. Start the game once, then try again')
             for operation in operations:
                 name = operation['relative']
                 key = name.lower()
@@ -494,7 +549,7 @@ class Manager:
                     if not target.exists():
                         continue
                     if want:
-                        records.append(dict(want,owned=bool(operation['create'] or previous and previous['owned'])))
+                        records.append(dict(want,owned=bool(operation['create'] or key in conflicts or previous and previous['owned'])))
                     elif previous and (operation['retain'] or not previous['owned']):
                         records.append(previous)
                 versions = {name: info['version'] for name in packages if 'version' in (info := self.package_info(name))}
@@ -529,14 +584,14 @@ class Manager:
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile',nargs='?',default='Status',
-        help="a profile name, Status, List (profiles and staged versions) or DedupeSaves")
+        help="a profile name, Off (no mods), Status, List (profiles and staged versions) or DedupeSaves")
     args=parser.parse_args()
     try:
         manager=Manager()
         if args.profile=='Status': result=manager.status()
         elif args.profile=='List': result={name: manager.profile_info(name) for name in manager.registry['profiles']}
         elif args.profile=='DedupeSaves': result=manager.dedupe_saves()
-        else: result=manager.switch(args.profile)
+        else: result=manager.switch(None if args.profile=='Off' else args.profile)
         print(json.dumps(result,indent=2))
     except (ValueError,RuntimeError,OSError,KeyError) as error:
         raise SystemExit(str(error))

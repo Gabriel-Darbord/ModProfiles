@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 from manager import digest, load, replace, save
-from updates import Updates, build_id, setup
+from updates import OLD_STARTERS, Updates, build_id, drop_starter_groups, setup
 
 ROOT = Path(tempfile.mkdtemp(prefix='mhw-updates-test-'))
 game, home = ROOT / 'game', ROOT / 'home'
@@ -65,7 +65,7 @@ manager = setup(home, source, lambda: (game, ROOT / 'userdata'))
 manager.process_check = lambda p: False
 updates = Updates(manager, source, home)
 view = manager.overview()
-assert view['state']['profile'] == 'Everything' and view['state']['ownedFiles'] == 2 and not view['state']['integrityIssues']
+assert view['state']['profile'] == 'My mods' and [p['name'] for p in view['profiles']] == ['My mods'] and view['state']['ownedFiles'] == 2 and not view['state']['integrityIssues']
 assert [p.get('outdated') for p in view['profiles'] if p['installed']] == [False]
 assert (home / 'manager.py').read_bytes() == b'app 1'
 assert updates.check() == {'enabled': True, 'release': 'v1', 'mods': [], 'app': False}
@@ -76,7 +76,7 @@ found = updates.check()
 assert found['mods'] == [{'package': 'Mod', 'from': '1', 'to': '2'}] and found['app']
 assert (game / MOD).read_bytes() == b'mod 1'
 result = updates.update()
-assert result['applied'] == 'Everything' and (game / MOD).read_bytes() == b'mod 2' and config.read_bytes() == b'mine'
+assert result['applied'] == 'My mods' and (game / MOD).read_bytes() == b'mod 2' and config.read_bytes() == b'mine'
 assert manager.status()['versions']['Mod'] == '2' and (home / 'manager.py').read_bytes() == b'app 2'
 assert len([p for p in (home / 'packages/Mod').iterdir() if p.is_dir()]) == 1, 'old builds are cleaned'
 
@@ -84,10 +84,10 @@ assert len([p for p in (home / 'packages/Mod').iterdir() if p.is_dir()]) == 1, '
 source.publish({MOD: b'mod 3'}, '3', b'app 2')
 manager.process_check = lambda p: True
 result = updates.update()
-assert result['waiting'] == 'Everything' and (game / MOD).read_bytes() == b'mod 2'
+assert result['waiting'] == 'My mods' and (game / MOD).read_bytes() == b'mod 2'
 assert [p['outdated'] for p in manager.overview()['profiles'] if p['installed']] == [True]
 manager.process_check = lambda p: False
-manager.switch('Everything'); assert (game / MOD).read_bytes() == b'mod 3'
+manager.switch('My mods'); assert (game / MOD).read_bytes() == b'mod 3'
 
 # Files that belong to the game are made here from its own archive (or fetched
 # from where they are public), checked, and reused when unchanged.
@@ -135,11 +135,21 @@ updates.update(); assert program.read_bytes() == b'app 5'
 write(ROOT / 'new', b'new')
 with program.open('rb'): refuses(lambda: replace(ROOT / 'new', program, 0.5), 'blocking this file')
 
-# Setup again keeps the registry; Play removes the adopted files; no channel, no updates.
+# Setup again keeps the registry; turning mods off removes the adopted files; no channel, no updates.
 source.publish({MOD: b'mod 5'}, '5'); manager = setup(home, source, lambda: 1 / 0)
 manager.process_check = lambda p: False
-manager.switch('Play'); assert not (game / MOD).exists() and not (game / 'winmm.dll').exists() and config.exists()
+manager.switch(None); assert not (game / MOD).exists() and not (game / 'winmm.dll').exists() and config.exists()
+# Copies made before 2026-12-30: the ready-made groups go, once, unless installed or changed.
+def groups(profiles, state=None):
+    registry = load(home / 'registry.json'); registry.pop('ownProfiles', None); registry['profiles'] = profiles
+    save(home / 'registry.json', registry); save(manager.state_path, dict(load(manager.state_path), **(state or {'profile': 'Play', 'packages': []})))
+    drop_starter_groups(manager); return list(load(home / 'registry.json')['profiles'])
+assert groups(dict(OLD_STARTERS)) == ['My mods'] and manager.status()['profile'] is None
+assert groups(dict(OLD_STARTERS, Mine=['Mod'], BeTheMonster=['Mod'])) == ['BeTheMonster', 'Mine']
+assert groups(dict(OLD_STARTERS), {'profile': 'Everything', 'packages': ['Mod']}) == ['Everything']
+registry = load(home / 'registry.json'); registry['profiles'] = dict(OLD_STARTERS); save(home / 'registry.json', registry)
+drop_starter_groups(manager); assert len(load(home / 'registry.json')['profiles']) == 4, 'only once'
 registry = load(home / 'registry.json'); del registry['channel']; manager.registry = registry
 assert Updates(manager, source, home).check() == {'enabled': False}
 shutil.rmtree(ROOT)
-print('Update checks passed: setup, adoption of the hand-extracted zip, check, update, game running, files made from the game, damaged downloads, blocked files, rerun, no channel.')
+print('Update checks passed: setup, adoption of the hand-extracted zip, check, update, game running, files made from the game, damaged downloads, blocked files, rerun, old groups, no channel.')

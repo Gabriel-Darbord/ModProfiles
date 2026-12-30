@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Monster Hunter Mod Profiles</title>
+<title>Monster Hunter Profiles</title>
 <link rel="icon" type="image/png" sizes="512x512" href="/icon.png">
 <style>
   :root {
@@ -54,7 +54,6 @@
     border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
   .mod:hover { border-color: #3a3f49; }
   .mod.on { border-color: var(--accent); background: linear-gradient(90deg, #2a2016, var(--panel) 60%); }
-  .mod.locked { cursor: default; opacity: .55; }
   .mod input { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; pointer-events: none; }
   .mod .label { flex: 1; }
   .mod .label b { font-weight: 600; }
@@ -78,15 +77,17 @@
   .dialog input { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; outline: none; }
   .dialog input:focus { border-color: var(--accent); }
   .dialog .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .dialog ul { margin: 0 0 12px; padding: 8px 8px 8px 24px; max-height: 160px; overflow: auto; background: var(--bg); border-radius: 6px; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
   .busy { cursor: progress; }
 </style>
 </head>
 <body>
 <header>
   <img class="logo" src="/icon.png" alt="">
-  <h1>Monster Hunter <span>Mod Profiles</span></h1>
+  <h1>Monster Hunter <span>Profiles</span></h1>
   <div class="spacer"></div>
   <button id="refresh" title="Re-check the installed files">Refresh</button>
+  <button id="off" title="Remove every mod from the game. Your profiles stay.">Turn mods off</button>
   <button id="launch">Launch game</button>
 </header>
 <div id="updates"><div class="text" id="updates-text"></div><button id="update" class="primary">Update</button></div>
@@ -117,7 +118,7 @@
 </main>
 <footer><span id="installed"></span><span id="files"></span><span id="message"></span></footer>
 <div id="overlay"><div class="dialog">
-  <h3 id="dialog-title"></h3><p id="dialog-text"></p>
+  <h3 id="dialog-title"></h3><p id="dialog-text"></p><ul id="dialog-list"></ul>
   <input id="dialog-input" spellcheck="false" maxlength="40">
   <div class="row"><button id="dialog-cancel">Cancel</button><button id="dialog-ok" class="primary">OK</button></div>
 </div></div>
@@ -137,7 +138,7 @@ async function api(path, body = {}) {
     throw new Error('The profile window\'s helper has stopped: close this window and open Monster Hunter Profiles again.');
   }
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || response.statusText);
+  if (!response.ok) throw Object.assign(new Error(result.error || response.statusText), { files: result.files });
   return result;
 }
 
@@ -146,6 +147,7 @@ function dirty() {
   const saved = profile(selected)?.mods || [];
   return draft && (draft.length !== saved.length || draft.some(m => !saved.includes(m)));
 }
+const title = name => data.mods.find(m => m.package === name)?.title || name;
 function say(text, error = false) { $('message').textContent = text; $('message').className = error ? 'error' : ''; }
 
 function render() {
@@ -153,59 +155,60 @@ function render() {
   if (!profile(selected)) { selected = (data.profiles.find(p => p.installed) || data.profiles[0]).name; draft = null; }
   const current = profile(selected);
   if (!draft) draft = [...current.mods];
-  const play = selected === 'Play';
   const state = data.state;
 
   $('profiles').innerHTML = data.profiles.map(p => `
     <div class="profile${p.name === selected ? ' selected' : ''}" data-name="${esc(p.name)}">
       <div class="name">${esc(p.name)}
         ${p.installed ? '<span class="badge installed">INSTALLED</span>' : ''}
-        ${p.outdated ? '<span class="badge outdated">APPLY AGAIN</span>' : ''}
+        ${p.outdated ? '<span class="badge outdated">NOT UP TO DATE</span>' : ''}
         ${p.error ? '<span class="badge error">ERROR</span>' : ''}</div>
-      <div class="mods">${p.mods.length ? esc(p.mods.join(', ')) : 'Unmodded game'}</div>
+      <div class="mods">${p.mods.length ? esc(p.mods.map(title).join(', ')) : 'No mods'}</div>
     </div>`).join('');
 
   $('title').innerHTML = `<h2>${esc(selected)}</h2>` +
     (current.installed ? '<span class="badge installed">INSTALLED</span>' : '') +
-    (current.outdated ? '<span class="badge outdated">APPLY AGAIN</span>' : '');
+    (current.outdated ? '<span class="badge outdated">NOT UP TO DATE</span>' : '');
   $('hint').textContent = current.error ? 'Problem: ' + current.error
-    : play ? 'The unmodded game: applying it removes every mod file this tool installed.'
-    : dirty() ? 'Unsaved changes.'
-    : current.outdated ? 'Installed, but its mods or their builds changed since: apply it again to update the game.'
-    : current.installed ? 'This is what the game runs now.' : 'Tick the mods this profile installs.';
+    : state.gameRunning ? 'The game is running. Close it to change its mods.'
+    : dirty() ? 'Not in the game yet: click Save and apply.'
+    : current.outdated ? 'This profile changed since it was installed. Apply it again to update the game.'
+    : current.installed && draft.length ? 'These mods are in the game. Press F9 in the game for their settings.'
+    : draft.length ? 'Click Apply profile to put these mods in the game.' : 'Tick the mods you want, then click Save and apply.';
 
   $('mods').innerHTML = data.mods.map(m => {
     const on = draft.includes(m.package);
     const installed = state.versions[m.package];
     const newer = installed && m.version && installed !== m.version;
-    return `<div class="mod${on ? ' on' : ''}${play ? ' locked' : ''}" data-package="${esc(m.package)}">
-      <input type="checkbox" ${on ? 'checked' : ''} ${play ? 'disabled' : ''}>
-      <div class="label"><b>${esc(m.package)}</b>
-        <div class="sub">${m.error ? esc(m.error) : newer ? `installed ${esc(installed)}, newer build staged` : installed ? 'installed' : 'not installed'}</div></div>
+    return `<div class="mod${on ? ' on' : ''}" data-package="${esc(m.package)}">
+      <input type="checkbox" ${on ? 'checked' : ''}>
+      <div class="label"><b>${esc(m.title)}</b>
+        <div class="sub">${esc(m.error || m.description)}</div></div>
+      ${newer ? `<span class="chip newer">${esc(installed)} in the game</span>` : installed ? '<span class="chip">in the game</span>' : ''}
       ${m.version ? `<span class="chip${newer ? ' newer' : ''}">${esc(m.version)}</span>` : ''}
     </div>`;
   }).join('');
-  $('always').textContent = data.dependencies.length ? 'Added automatically when needed: ' + data.dependencies.join(', ') + '.' : '';
+  $('always').textContent = data.dependencies.length ? data.dependencies.join(', ') + ' is added automatically when a mod needs it. ' : '';
 
-  const versions = Object.entries(state.versions).map(([k, v]) => `${k} ${v}`).join(', ');
-  $('installed').innerHTML = `<span class="dot${state.gameRunning ? ' warn' : ''}"></span>Installed: <b>${esc(state.profile)}</b>${versions ? ' (' + esc(versions) + ')' : ''}. Game ${state.gameRunning ? 'running' : 'closed'}.`;
+  $('always').textContent += 'Use these mods alone, or with people who agree.';
+  $('installed').innerHTML = `<span class="dot${state.gameRunning ? ' warn' : ''}"></span>${state.packages.length ? `Installed: <b>${esc(state.profile)}</b>` : 'No mods installed'}. Game ${state.gameRunning ? 'running' : 'closed'}.`;
   $('files').innerHTML = state.integrityIssues.length
-    ? `<span class="dot bad"></span>${state.integrityIssues.length} changed or missing files`
-    : `<span class="dot"></span>${state.filesTracked} files verified`;
+    ? `<span class="dot bad"></span>${state.integrityIssues.length} mod files changed or missing: apply the profile again`
+    : state.filesTracked ? `<span class="dot"></span>${state.filesTracked} files checked` : '';
 
-  const news = updates ? [...updates.mods.map(m => m.from ? `${m.package} ${m.from} → ${m.to}` : `${m.package} ${m.to} (new)`),
-    ...(updates.app ? ['this profile manager'] : [])] : [];
+  const news = updates ? [...updates.mods.map(m => m.from ? `${title(m.package)} ${m.from} → ${m.to}` : `${title(m.package)} ${m.to} (new)`),
+    ...(updates.app ? ['this program'] : [])] : [];
   $('updates').classList.toggle('open', !!news.length || !!updatesProblem);
   $('updates-text').innerHTML = news.length ? `<b>Update available:</b> ${esc(news.join(', '))}` : `<span class="problem">${esc(updatesProblem)}</span>`;
   $('update').style.display = news.length ? '' : 'none';
 
   const d = dirty();
-  for (const id of ['update', 'refresh', 'launch', 'new', 'duplicate', 'rename', 'delete', 'save', 'revert', 'apply']) $(id).disabled = busy;
+  for (const id of ['update', 'refresh', 'launch', 'new', 'duplicate', 'rename', 'delete', 'save', 'revert', 'apply', 'off']) $(id).disabled = busy;
   if (!busy) {
     $('save').disabled = $('revert').disabled = !d;
-    $('rename').disabled = $('delete').disabled = play;
-    $('delete').disabled ||= current.installed;
-    $('apply').disabled = state.gameRunning || !!current.error;
+    $('delete').disabled = data.profiles.length === 1 || current.installed && state.packages.length > 0;
+    $('off').disabled = state.gameRunning || !state.packages.length;
+    $('apply').disabled = state.gameRunning || !!current.error || !draft.length && !d && !state.packages.length;
   }
   $('apply').textContent = d ? 'Save and apply' : current.installed && !current.outdated ? 'Apply again' : 'Apply profile';
   document.body.classList.toggle('busy', busy);
@@ -219,9 +222,11 @@ async function run(text, action, done) {
   finally { busy = false; render(); }
 }
 
-function ask(title, text, value = null) {
+function ask(title, text, value = null, list = []) {
   return new Promise(resolve => {
     $('dialog-title').textContent = title; $('dialog-text').textContent = text;
+    $('dialog-list').innerHTML = list.map(x => `<li>${esc(x)}</li>`).join('');
+    $('dialog-list').style.display = list.length ? '' : 'none';
     $('dialog-input').style.display = value === null ? 'none' : '';
     $('dialog-input').value = value ?? '';
     $('overlay').classList.add('open');
@@ -247,7 +252,7 @@ $('profiles').onclick = async e => {
 };
 $('mods').onclick = e => {
   const item = e.target.closest('.mod');
-  if (!item || busy || selected === 'Play') return;
+  if (!item || busy ) return;
   const name = item.dataset.package;
   draft = draft.includes(name) ? draft.filter(m => m !== name) : [...draft, name];
   render();
@@ -278,15 +283,28 @@ $('rename').onclick = async () => {
   run('Renaming…', async () => { const r = await api('profile', { name, original, mods: profile(original).mods }); selected = r.selected; draft = null; return r; }, `Renamed to ${name}.`);
 };
 $('delete').onclick = async () => {
-  if (!await ask('Delete profile?', `Delete ${selected}? Only the profile goes; the mods stay staged in their own folders. A copy of the previous list is kept in data\\config-backups.`)) return;
+  if (!await ask('Delete profile?', `Delete ${selected}? The mods themselves stay available.`)) return;
   const name = selected;
   run('Deleting…', async () => { const r = await api('delete', { name }); selected = null; draft = null; return r; }, `${name} deleted.`);
 };
 $('apply').onclick = async () => {
   const name = selected, d = dirty();
   if (d && !await ask('Save and apply?', `Save your changes to ${name}, then install it?`)) return;
-  run(`Applying ${name}… (the save is backed up first)`, async () => { if (d) await saveDraft(); return api('apply', { name }); }, `${name} applied.`);
+  run(`Applying ${name}… (your save is backed up first)`, async () => { if (d) await saveDraft(); return change('apply', { name }); }, `${name} applied.`);
 };
+$('off').onclick = async () => {
+  if (!await ask('Turn mods off?', 'Every mod is removed from the game. Your profiles and your save stay as they are.')) return;
+  run('Removing the mods…', () => change('off', {}), 'Mods are off.');
+};
+// A switch stops when it would replace files this program did not put there: show them and let the user decide.
+async function change(path, body) {
+  try { return await api(path, body); }
+  catch (error) {
+    if (!error.files) throw error;
+    if (!await ask('Replace these files?', 'They were changed, or come from another mod. A copy of each is kept in this program\'s data\\sessions folder.', null, error.files)) throw new Error('Nothing was changed.');
+    return api(path, { ...body, replace: true });
+  }
+}
 async function checkUpdates() {
   try { const found = await api('updates'); updates = found.enabled ? found : null; updatesProblem = ''; }
   catch (error) { updates = null; updatesProblem = 'Could not check for updates: ' + error.message; }
@@ -306,7 +324,7 @@ $('update').onclick = async () => {
 };
 $('refresh').onclick = () => { run('Checking files…', () => api('overview'), 'Files checked.'); checkUpdates(); };
 $('launch').onclick = async () => {
-  if (data.state.profile !== selected && !await ask('Launch anyway?', `${data.state.profile} is installed, not ${selected}.`)) return;
+  if (data.state.profile !== selected && draft.length && !await ask('Launch anyway?', `${selected} is not installed: the game will start with ${data.state.packages.length ? data.state.profile : 'no mods'}.`)) return;
   run('Launching through Steam…', () => api('launch'), 'Launching through Steam…');
 };
 

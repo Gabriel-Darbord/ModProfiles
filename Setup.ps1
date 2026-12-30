@@ -16,6 +16,9 @@ function Get-Checked([string]$Url, [string]$Sha256, [string]$File) {
 $work = Join-Path $env:TEMP ('mhw-setup-' + [Guid]::NewGuid().ToString('N'))
 try {
     if (-not [Environment]::Is64BitOperatingSystem) { throw 'A 64-bit Windows is needed.' }
+    if (Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$app\", 'OrdinalIgnoreCase') }) {
+        throw 'Monster Hunter Profiles is open. Close its window, wait ten seconds, then run Setup again.'
+    }
     New-Item -ItemType Directory -Force -Path $work, $app | Out-Null
 
     if (-not (Test-Path "$env:ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App\8.*")) {
@@ -49,14 +52,29 @@ try {
     & (Join-Path $python 'python.exe') (Join-Path $app 'updates.py') setup
     if ($LASTEXITCODE -ne 0) { throw 'the mods could not be set up (see above).' }
 
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Monster Hunter Profiles.lnk'))
-    $link.TargetPath = Join-Path $python 'pythonw.exe'
-    $link.Arguments = '"' + (Join-Path $app 'Profiles.py') + '"'
-    $link.WorkingDirectory = $app
-    $link.IconLocation = Join-Path $app 'ui\icon.ico'
-    $link.Save()
+    foreach ($folder in 'Desktop', 'Programs') {      # Programs: the Start menu
+        $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath($folder)) 'Monster Hunter Profiles.lnk'))
+        $link.TargetPath = Join-Path $python 'pythonw.exe'
+        $link.Arguments = '"' + (Join-Path $app 'Profiles.py') + '"'
+        $link.WorkingDirectory = $app
+        $link.IconLocation = Join-Path $app 'ui\icon.ico'
+        $link.Save()
+    }
+    # Listed in Windows' installed apps, for this user, with an Uninstall button.
+    $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MonsterHunterProfiles'
+    New-Item -Path $entry -Force | Out-Null
+    foreach ($value in @{
+        DisplayName = 'Monster Hunter Profiles'
+        DisplayIcon = Join-Path $app 'ui\icon.ico'
+        InstallLocation = $app
+        URLInfoAbout = 'https://github.com/Gabriel-Darbord/MonsterHunterWorld-ModProfiles'
+        UninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$app\Uninstall.ps1`""
+    }.GetEnumerator()) { Set-ItemProperty -Path $entry -Name $value.Key -Value $value.Value }
+    foreach ($name in 'NoModify', 'NoRepair') { Set-ItemProperty -Path $entry -Name $name -Value 1 -Type DWord }
+
     Write-Host ''
-    Write-Host 'Done. Open "Monster Hunter Profiles" on the desktop.' -ForegroundColor Green
+    Write-Host 'Done. Monster Hunter Profiles is opening; it is also on the desktop and in the Start menu.' -ForegroundColor Green
+    Start-Process -FilePath (Join-Path $python 'pythonw.exe') -ArgumentList ('"' + (Join-Path $app 'Profiles.py') + '"') -WorkingDirectory $app
 } catch {
     Write-Host ''
     Write-Host "Setup stopped: $($_.Exception.Message)" -ForegroundColor Red

@@ -2,6 +2,7 @@
 
 python Release.py             build releases/<tag>/ and show what changed
 python Release.py --publish   also make the GitHub release
+Add --app-only to release only this manager, with the mods exactly as published.
 
 Other PCs' profile windows then offer the update. Reads the staged packages
 only; never touches the game. Releases are public: files that belong to the
@@ -18,11 +19,11 @@ import zipfile
 from pathlib import Path
 
 from manager import HOME, Manager, load, save
-from updates import REPOSITORY, SCHEMA, GitHub, build_id
+from updates import REPOSITORY, SCHEMA, STARTER, GitHub, build_id
 
 LEFT_OUT = {'DevGuide'}    # only useful next to Claude on the development PC
 LOADER = {'SharpPluginLoader': '2.0.0'}
-APP = ['manager.py', 'Profiles.py', 'updates.py', 'Setup.cmd', 'Setup.ps1', 'README.md', 'zip-20261228.json',
+APP = ['manager.py', 'Profiles.py', 'updates.py', 'mods.json', 'Setup.cmd', 'Setup.ps1', 'Uninstall.ps1', 'README.md', 'zip-20261228.json',
     'third-party-SharpPluginLoader.txt', 'third-party-MHWNoChunk.txt',
     'ui/index.html', 'ui/icon.png', 'ui/icon.ico']
 # Settings that hold a folder of this PC. ProgramData exists and is writable
@@ -65,6 +66,22 @@ def pack(folder, asset, files, recipes=()):
         'build': build_id(hashes), 'files': hashes, 'made': made}
 
 
+def pack_app(folder):
+    return pack(folder, 'MonsterHunterProfiles-Setup.zip', {name: (HOME / name).read_bytes() for name in APP})
+
+
+def build_app_only(github, folder, tag):
+    index = json.loads(github.index())
+    for package in index['packages'].values():
+        data = github.fetch(index['release'], package['asset'])
+        if hashlib.sha256(data).hexdigest() != package['sha256']:
+            raise SystemExit('Damaged download: ' + package['asset'])
+        (folder / package['asset']).write_bytes(data)
+    index.update(release=tag, app=pack_app(folder), profiles={STARTER: []})
+    save(folder / 'index.json', index)
+    return index
+
+
 def build(manager, folder, tag):
     recipe = load(HOME / 'recipe.json')
     recipes = recipe['game'] | recipe['web']
@@ -82,9 +99,9 @@ def build(manager, folder, tag):
             version=LOADER.get(name) or manager.package_info(name)['version'],
             dependsOn=definition.get('dependsOn', []), allowedPrefixes=definition['allowedPrefixes'],
             shared=name in LOADER)
-    app = pack(folder, 'MonsterHunterProfiles-Setup.zip', {name: (HOME / name).read_bytes() for name in APP})
+    app = pack_app(folder)
     index = {'schema': SCHEMA, 'release': tag, 'exeSha256': manager.registry['exeSha256'], 'app': app, 'packages': packages,
-        'profiles': {name: [m for m in mods if m not in LEFT_OUT] for name, mods in manager.registry['profiles'].items()}}
+        'profiles': {STARTER: []}}    # read by copies older than 2026-12-30 only
     save(folder / 'index.json', index)
     return index
 
@@ -92,12 +109,13 @@ def build(manager, folder, tag):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--publish', action='store_true')
+    parser.add_argument('--app-only', action='store_true')
     args = parser.parse_args()
     tag = time.strftime('v%Y.%m.%d-%H%M%S')
     folder = HOME / 'releases' / tag
     folder.mkdir(parents=True)
-    index = build(Manager(), folder, tag)
     github = GitHub(REPOSITORY)
+    index = build_app_only(github, folder, tag) if args.app_only else build(Manager(), folder, tag)
     try:
         previous = json.loads(github.index())
     except RuntimeError as error:
